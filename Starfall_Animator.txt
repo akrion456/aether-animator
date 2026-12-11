@@ -271,6 +271,7 @@ else
     local orbitDragging = false
     local transformDragging = false
     local dragAxis = 1
+    local lastRotationCursorAngle = nil
     local lastCursorX = nil
     local lastCursorY = nil
 
@@ -640,34 +641,81 @@ else
         return bestBone
     end
 
-    local function findGizmoAxis(viewX, viewY)
+    local function gizmoAxisVector(axis)
+        if axis == 1 then return Vector(1, 0, 0) end
+        if axis == 2 then return Vector(0, 1, 0) end
+        return Vector(0, 0, 1)
+    end
+
+    local function getGizmoBonePosition()
         if not previewEntity or not previewEntity:isValid() then return nil end
         if selectedBone < 0 or selectedBone >= boneCount then return nil end
-
-        local ok, bonePosition = pcall(function()
+        local ok, position = pcall(function()
             return previewEntity:getBonePosition(selectedBone)
         end)
-        if not ok or not bonePosition then return nil end
+        if not ok then return nil end
+        return position
+    end
 
-        local x1, y1 = worldToViewport(bonePosition)
-        if not x1 then return nil end
+    local function getRingBasis(axis)
+        if axis == 1 then
+            return Vector(0, 1, 0), Vector(0, 0, 1)
+        elseif axis == 2 then
+            return Vector(1, 0, 0), Vector(0, 0, 1)
+        end
+        return Vector(1, 0, 0), Vector(0, 1, 0)
+    end
 
-        local axes = {
-            Vector(1, 0, 0),
-            Vector(0, 1, 0),
-            Vector(0, 0, 1)
-        }
+    local function getRingPoint(center, axis, radians, radius)
+        local first, second = getRingBasis(axis)
+        return center
+            + first * (math.cos(radians) * radius)
+            + second * (math.sin(radians) * radius)
+    end
+
+    -- Hit-test the active gizmo only. Move/Scale use three axis handles;
+    -- Rotate uses three independently selectable circular rings.
+    local function findGizmoAxis(viewX, viewY)
+        if toolMode == 1 then return nil end
+        local bonePosition = getGizmoBonePosition()
+        if not bonePosition then return nil end
+
+        local centerX, centerY = worldToViewport(bonePosition)
+        if not centerX then return nil end
 
         local bestAxis = nil
-        local bestDistance = 22
+        local bestDistance = (toolMode == 3) and 13 or 19
 
-        for axis = 1, 3 do
-            local x2, y2 = worldToViewport(bonePosition + axes[axis] * 34)
-            if x2 and y2 then
-                local distance = pointSegmentDistance(viewX, viewY, x1, y1, x2, y2)
-                if distance < bestDistance then
-                    bestDistance = distance
-                    bestAxis = axis
+        if toolMode == 3 then
+            local segments = 48
+            for axis = 1, 3 do
+                local previous = nil
+                for segment = 0, segments do
+                    local radians = (segment / segments) * math.pi * 2
+                    local worldPoint = getRingPoint(bonePosition, axis, radians, 31)
+                    local screenX, screenY = worldToViewport(worldPoint)
+                    if screenX and previous then
+                        local distance = pointSegmentDistance(
+                            viewX, viewY, previous[1], previous[2], screenX, screenY)
+                        if distance < bestDistance then
+                            bestDistance = distance
+                            bestAxis = axis
+                        end
+                    end
+                    if screenX then previous = { screenX, screenY } end
+                end
+            end
+        else
+            for axis = 1, 3 do
+                local endX, endY = worldToViewport(
+                    bonePosition + gizmoAxisVector(axis) * 40)
+                if endX and endY then
+                    local distance = pointSegmentDistance(
+                        viewX, viewY, centerX, centerY, endX, endY)
+                    if distance < bestDistance then
+                        bestDistance = distance
+                        bestAxis = axis
+                    end
                 end
             end
         end
@@ -696,21 +744,19 @@ else
             )
         end
 
-        -- World axes.
+        -- World reference axes on the floor grid.
         render.setColor(Color(255, 95, 95, 230))
         render.draw3DLine(
             Vector(gridX - 80, gridY, gridZ + 0.1),
             Vector(gridX + 80, gridY, gridZ + 0.1),
             true
         )
-
         render.setColor(Color(105, 235, 150, 230))
         render.draw3DLine(
             Vector(gridX, gridY - 80, gridZ + 0.1),
             Vector(gridX, gridY + 80, gridZ + 0.1),
             true
         )
-
         render.setColor(Color(105, 160, 255, 230))
         render.draw3DLine(
             Vector(gridX, gridY, gridZ),
@@ -718,34 +764,40 @@ else
             true
         )
 
-        if not previewEntity or not previewEntity:isValid() then return end
-        if selectedBone < 0 or selectedBone >= boneCount then return end
+        -- Select mode intentionally has no transform gizmo.
+        local bonePosition = getGizmoBonePosition()
+        if not bonePosition or toolMode == 1 then return end
 
-        local ok, bonePosition = pcall(function()
-            return previewEntity:getBonePosition(selectedBone)
-        end)
-        if not ok or not bonePosition then return end
-
-        local axes = {
-            Vector(1, 0, 0),
-            Vector(0, 1, 0),
-            Vector(0, 0, 1)
-        }
         local colors = {
             Color(255, 80, 80, 255),
             Color(90, 245, 130, 255),
             Color(90, 155, 255, 255)
         }
 
-        for axis = 1, 3 do
-            render.setColor(colors[axis])
-            local endpoint = bonePosition + axes[axis] * 34
-            render.draw3DLine(bonePosition, endpoint, false)
-            render.draw3DSphere(endpoint, 2.8, 8, 8)
+        if toolMode == 3 then
+            -- Three colored rotation rings: X=red, Y=green, Z=blue.
+            local segments = 48
+            for axis = 1, 3 do
+                render.setColor(colors[axis])
+                local previous = getRingPoint(bonePosition, axis, 0, 31)
+                for segment = 1, segments do
+                    local radians = (segment / segments) * math.pi * 2
+                    local current = getRingPoint(bonePosition, axis, radians, 31)
+                    render.draw3DLine(previous, current, false)
+                    previous = current
+                end
+            end
+        else
+            -- Move and Scale share three axis handles with colored endpoints.
+            for axis = 1, 3 do
+                render.setColor(colors[axis])
+                local endpoint = bonePosition + gizmoAxisVector(axis) * 40
+                render.draw3DLine(bonePosition, endpoint, false)
+                render.draw3DSphere(endpoint, toolMode == 4 and 3.8 or 3.2, 8, 8)
+            end
+            render.setColor(Color(255, 255, 255, 235))
+            render.draw3DSphere(bonePosition, 3.8, 8, 8)
         end
-
-        render.setColor(Color(255, 255, 255, 220))
-        render.draw3DSphere(bonePosition, 3.5, 8, 8)
     end
 
     -- Allocate an off-screen scene target for the center viewport.
@@ -1159,6 +1211,8 @@ else
 
     local function setToolMode(mode)
         toolMode = math.max(1, math.min(4, mode))
+        transformDragging = false
+        lastRotationCursorAngle = nil
         local names = { "SELECT", "MOVE", "ROTATE", "SCALE" }
         setStatus("Tool mode: " .. names[toolMode] .. " (key " .. tostring(toolMode) .. ")")
     end
@@ -1176,8 +1230,6 @@ else
 
         local localX = (mouseX - currentLayout.viewX) / currentLayout.viewW * VIEWPORT_RT_W
         local localY = (mouseY - currentLayout.viewY) / currentLayout.viewH * VIEWPORT_RT_H
-
-        local axis = findGizmoAxis(localX, localY)
         local bone = findNearestBone(localX, localY)
 
         if toolMode == 1 then
@@ -1185,26 +1237,36 @@ else
                 selectedBone = bone
                 setStatus("Selected bone: " .. tostring(previewEntity:getBoneName(bone)))
             else
-                setStatus("No bone under cursor. Click closer to the model.")
+                setStatus("Nothing selectable under cursor.")
             end
             return true
         end
 
+        local axis = findGizmoAxis(localX, localY)
         if axis then
             dragAxis = axis
             transformDragging = true
-            setStatus(({ "X", "Y", "Z" })[axis] .. " axis selected. Drag to transform.")
+            if toolMode == 3 then
+                local bonePosition = getGizmoBonePosition()
+                local centerX, centerY = worldToViewport(bonePosition)
+                lastRotationCursorAngle = math.deg(math.atan2(localY - centerY, localX - centerX))
+                setStatus(({ "X", "Y", "Z" })[axis] .. " rotation ring selected. Drag around it.")
+            else
+                setStatus(({ "X", "Y", "Z" })[axis] .. " axis selected. Drag along the axis.")
+            end
             return true
         end
 
         if bone ~= nil then
             selectedBone = bone
-            dragAxis = 1
-            transformDragging = true
-            setStatus("Selected " .. tostring(previewEntity:getBoneName(bone)) .. ". Drag to edit X.")
+            transformDragging = false
+            lastRotationCursorAngle = nil
+            setStatus("Selected " .. tostring(previewEntity:getBoneName(bone)) .. ". Gizmo attached.")
             return true
         end
 
+        transformDragging = false
+        lastRotationCursorAngle = nil
         return true
     end
 
@@ -1366,7 +1428,7 @@ else
         handleViewportClick(mouseX, mouseY)
     end
 
-    local function updateOrbitAndTransform(deltaX, deltaY)
+    local function updateOrbitAndTransform(deltaX, deltaY, mouseX, mouseY)
         if orbitDragging then
             local shifting = false
             pcall(function() shifting = input.isShiftDown() end)
@@ -1380,22 +1442,56 @@ else
                 cameraYaw = cameraYaw + deltaX * 0.28
                 cameraPitch = math.max(-78, math.min(78, cameraPitch - deltaY * 0.28))
             end
-
             return
         end
 
         if not transformDragging or not previewEntity or not previewEntity:isValid() then return end
         if selectedBone < 0 or selectedBone >= boneCount then return end
 
-        local amount = deltaX
-        if math.abs(amount) < 0.01 then amount = -deltaY end
+        if toolMode == 3 then
+            local bonePosition = getGizmoBonePosition()
+            if not bonePosition or not currentLayout then return end
+            local centerX, centerY = worldToViewport(bonePosition)
+            if not centerX then return end
 
-        if toolMode == 2 then
-            changeSelected(dragAxis, amount * 0.16, "position")
-        elseif toolMode == 3 then
-            changeSelected(dragAxis, amount * 0.65, "rotation")
-        elseif toolMode == 4 then
-            changeSelected(dragAxis, amount * 0.008, "scale")
+            local localX = (mouseX - currentLayout.viewX) / currentLayout.viewW * VIEWPORT_RT_W
+            local localY = (mouseY - currentLayout.viewY) / currentLayout.viewH * VIEWPORT_RT_H
+            local angle = math.deg(math.atan2(localY - centerY, localX - centerX))
+            if lastRotationCursorAngle ~= nil then
+                local angleDelta = angle - lastRotationCursorAngle
+                if angleDelta > 180 then angleDelta = angleDelta - 360 end
+                if angleDelta < -180 then angleDelta = angleDelta + 360 end
+                changeSelected(dragAxis, angleDelta, "rotation")
+            end
+            lastRotationCursorAngle = angle
+            return
+        end
+
+        if toolMode == 2 or toolMode == 4 then
+            local bonePosition = getGizmoBonePosition()
+            if not bonePosition or not currentLayout then return end
+
+            local startX, startY = worldToViewport(bonePosition)
+            local endX, endY = worldToViewport(
+                bonePosition + gizmoAxisVector(dragAxis) * 40)
+            if not startX or not endX then return end
+
+            local axisX = endX - startX
+            local axisY = endY - startY
+            local axisLength = math.sqrt(axisX * axisX + axisY * axisY)
+            if axisLength < 2 then return end
+
+            -- Convert cursor motion to viewport pixels, then project it onto
+            -- the selected on-screen axis so dragging follows the handle.
+            local viewDeltaX = deltaX * VIEWPORT_RT_W / currentLayout.viewW
+            local viewDeltaY = deltaY * VIEWPORT_RT_H / currentLayout.viewH
+            local projectedPixels = (viewDeltaX * axisX + viewDeltaY * axisY) / axisLength
+
+            if toolMode == 2 then
+                changeSelected(dragAxis, projectedPixels * 0.16, "position")
+            else
+                changeSelected(dragAxis, projectedPixels * 0.008, "scale")
+            end
         end
     end
 
@@ -1481,7 +1577,7 @@ else
             if not ok and editorOpen then
                 setStatus("Grant input.enablecursor permission to use editor controls.")
             elseif editorOpen then
-                setStatus("Editor focused. MMB orbit, wheel zoom, 1-4 change tools.")
+                setStatus("Editor focused. Keyboard binds are captured; use the tool buttons or 1-4.")
             end
             return
         end
@@ -1516,29 +1612,15 @@ else
             orbitDragging = false
         elseif button == MOUSE_LEFT then
             transformDragging = false
+            lastRotationCursorAngle = nil
         end
     end)
 
-    -- Block movement and action binds while the editor has focus.
-    local blockedBinds = {
-        ["+forward"] = true,
-        ["+back"] = true,
-        ["+moveleft"] = true,
-        ["+moveright"] = true,
-        ["+left"] = true,
-        ["+right"] = true,
-        ["+jump"] = true,
-        ["+duck"] = true,
-        ["+speed"] = true,
-        ["+walk"] = true,
-        ["+use"] = true,
-        ["+attack"] = true,
-        ["+attack2"] = true,
-        ["+reload"] = true
-    }
-
+    -- Capture every bound keyboard command while the editor is open.
+    -- In particular this blocks the default slot1-slot10 weapon-selection
+    -- binds, while inputpressed above still receives 1-4 for tool switching.
     hook.add("inputbindpressed", "AetherAnimator_BlockPlayerInput", function(bind)
-        if editorOpen and blockedBinds[bind] then
+        if editorOpen then
             return true
         end
     end)
@@ -1561,7 +1643,7 @@ else
             local deltaY = mouseY - lastCursorY
 
             if orbitDragging or transformDragging then
-                updateOrbitAndTransform(deltaX, deltaY)
+                updateOrbitAndTransform(deltaX, deltaY, mouseX, mouseY)
             end
         end
 
