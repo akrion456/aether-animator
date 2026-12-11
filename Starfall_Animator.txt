@@ -53,6 +53,12 @@ local MODEL_CHOICES = {
 
 if SERVER then
 
+    -- DrawHUD and cursor permissions default to "HUD Enabled" in StarfallEx.
+    -- Connect this chip's HUD to its owner so the editor can be rendered.
+    pcall(function()
+        enableHud(owner(), true)
+    end)
+
     local previewEntity = nil
     local lastPoseTime = 0
 
@@ -174,6 +180,11 @@ if SERVER then
             pcall(function() previewEntity:remove() end)
         end
         previewEntity = nil
+
+        -- Release the HUD association when the chip is removed.
+        pcall(function()
+            enableHud(owner(), false)
+        end)
     end)
 
 else
