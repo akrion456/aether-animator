@@ -994,6 +994,10 @@ else
         end
     end
 
+    net.receive(NET_SCENE_FLOOR, function()
+        sceneFloor = net.readVector()
+    end)
+
     -- Networked entity created by the server.
     net.receive(NET_ENTITY, function()
         net.readEntity(function(entity)
