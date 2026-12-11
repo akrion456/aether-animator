@@ -45,7 +45,7 @@ local NET_SCENE_FLOOR    = "AA_SceneFloor"
 
 local VIEWPORT_RT = "AetherAnimator_Viewport"
 local VIEWPORT_RT_W = 1024
-local VIEWPORT_RT_H = 576
+local VIEWPORT_RT_H = 768
 local CAMERA_FOV = 48
 
 local KEY_G = KEY.G
@@ -905,14 +905,14 @@ else
 
     local function calculateLayout(screenWidth, screenHeight)
         local width = math.floor(math.min(screenWidth - 24, 1360))
-        local height = math.floor(math.min(screenHeight - 24, 820))
+        local height = math.floor(math.min(screenHeight - 24, 760))
         width = math.max(760, width)
         height = math.max(560, height)
 
         local x = math.floor((screenWidth - width) * 0.5)
         local y = math.floor((screenHeight - height) * 0.5)
-        local leftWidth = math.floor(width * 0.22)
-        local rightWidth = math.floor(width * 0.25)
+        local leftWidth = math.floor(width * 0.20)
+        local rightWidth = math.floor(width * 0.22)
         local leftX = x + 12
         local panelY = y + 60
         local centerX = leftX + leftWidth + 12
