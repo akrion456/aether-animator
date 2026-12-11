@@ -74,6 +74,29 @@ if SERVER then
     local previewEntity = nil
     local lastPoseTime = 0
 
+    local function locateSceneFloor()
+        local origin = chip():getPos()
+        local ok, result = pcall(function()
+            return trace.line(
+                origin + Vector(0, 0, 512),
+                origin - Vector(0, 0, 4096),
+                chip()
+            )
+        end)
+        if ok and result and result.Hit and result.HitPos then
+            return result.HitPos
+        end
+        return origin
+    end
+
+    local sceneFloor = locateSceneFloor()
+
+    local function sendSceneFloor(ply)
+        net.start(NET_SCENE_FLOOR)
+        net.writeVector(sceneFloor)
+        if ply then net.send(ply) else net.send() end
+    end
+
     local allowedModels = {
         npc_gman = true,
         npc_barney = true,
@@ -89,16 +112,12 @@ if SERVER then
     end
 
     local function sendPreview(ply)
+        sendSceneFloor(ply)
         if not previewEntity or not previewEntity:isValid() then return end
 
         net.start(NET_ENTITY)
         net.writeEntity(previewEntity)
-
-        if ply then
-            net.send(ply)
-        else
-            net.send()
-        end
+        if ply then net.send(ply) else net.send() end
     end
 
     -- Do not spawn anything automatically. The editor's Spawn button
@@ -112,9 +131,10 @@ if SERVER then
             return
         end
 
+        sceneFloor = locateSceneFloor()
         local ok, newEntity = pcall(function()
             return prop.createSent(
-                chip():getPos() + Vector(96, 0, 12),
+                sceneFloor + Vector(0, 0, 3),
                 Angle(0, 0, 0),
                 class,
                 true
@@ -169,7 +189,10 @@ if SERVER then
                     boundedNumber(values[3], -180, 180),
                     boundedNumber(values[4], -24, 24),
                     boundedNumber(values[5], -24, 24),
-                    boundedNumber(values[6], -24, 24)
+                    boundedNumber(values[6], -24, 24),
+                    boundedNumber(values[7] or 1, 0.05, 3),
+                    boundedNumber(values[8] or 1, 0.05, 3),
+                    boundedNumber(values[9] or 1, 0.05, 3)
                 }
             end
         end
@@ -184,7 +207,8 @@ if SERVER then
 
     -- Send the current preview to clients that load the chip later.
     hook.add("ClientInitialized", "AetherAnimator_InitialSync", function(ply)
-        sendPreview(ply)
+        sendSceneFloor(ply)
+        if previewEntity and previewEntity:isValid() then sendPreview(ply) end
     end)
 
     hook.add("Removed", "AetherAnimator_Cleanup", function()
