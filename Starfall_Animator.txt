@@ -554,6 +554,198 @@ else
         return string.format("%.1f", value)
     end
 
+    local function getSceneFloor()
+        if sceneFloor then return sceneFloor end
+        if previewEntity and previewEntity:isValid() then return previewEntity:getPos() end
+        return chip():getPos()
+    end
+
+    local function getSceneCamera()
+        local floorPosition = getSceneFloor()
+        local pivot = floorPosition + Vector(0, 0, 42) + cameraPan
+
+        local yaw = math.rad(cameraYaw)
+        local pitch = math.rad(cameraPitch)
+        local horizontal = math.cos(pitch) * cameraDistance
+
+        local origin = pivot + Vector(
+            math.cos(yaw) * horizontal,
+            math.sin(yaw) * horizontal,
+            math.sin(pitch) * cameraDistance
+        )
+
+        local angles = (pivot - origin):getAngle()
+        return origin, angles, pivot, floorPosition
+    end
+
+    local function worldToViewport(position)
+        local origin, angles = getSceneCamera()
+        local relative = position - origin
+
+        local depth = relative:dot(angles:getForward())
+        if depth <= 1 then return nil end
+
+        local focal = (VIEWPORT_RT_H * 0.5) / math.tan(math.rad(CAMERA_FOV * 0.5))
+        local sx = VIEWPORT_RT_W * 0.5 + relative:dot(angles:getRight()) * focal / depth
+        local sy = VIEWPORT_RT_H * 0.5 - relative:dot(angles:getUp()) * focal / depth
+        return sx, sy
+    end
+
+    local function pointSegmentDistance(px, py, x1, y1, x2, y2)
+        local dx = x2 - x1
+        local dy = y2 - y1
+        local lengthSquared = dx * dx + dy * dy
+
+        if lengthSquared <= 0.001 then
+            local ex, ey = px - x1, py - y1
+            return math.sqrt(ex * ex + ey * ey)
+        end
+
+        local t = ((px - x1) * dx + (py - y1) * dy) / lengthSquared
+        t = math.max(0, math.min(1, t))
+
+        local closestX = x1 + t * dx
+        local closestY = y1 + t * dy
+        local ex, ey = px - closestX, py - closestY
+        return math.sqrt(ex * ex + ey * ey)
+    end
+
+    local function findNearestBone(viewX, viewY)
+        if not previewEntity or not previewEntity:isValid() then return nil end
+
+        local bestBone = nil
+        local bestDistance = 26
+
+        for bone = 0, boneCount - 1 do
+            local ok, position = pcall(function()
+                return previewEntity:getBonePosition(bone)
+            end)
+
+            if ok and position then
+                local sx, sy = worldToViewport(position)
+                if sx and sy then
+                    local dx, dy = viewX - sx, viewY - sy
+                    local distance = math.sqrt(dx * dx + dy * dy)
+
+                    if distance < bestDistance then
+                        bestDistance = distance
+                        bestBone = bone
+                    end
+                end
+            end
+        end
+
+        return bestBone
+    end
+
+    local function findGizmoAxis(viewX, viewY)
+        if not previewEntity or not previewEntity:isValid() then return nil end
+        if selectedBone < 0 or selectedBone >= boneCount then return nil end
+
+        local ok, bonePosition = pcall(function()
+            return previewEntity:getBonePosition(selectedBone)
+        end)
+        if not ok or not bonePosition then return nil end
+
+        local x1, y1 = worldToViewport(bonePosition)
+        if not x1 then return nil end
+
+        local axes = {
+            Vector(1, 0, 0),
+            Vector(0, 1, 0),
+            Vector(0, 0, 1)
+        }
+
+        local bestAxis = nil
+        local bestDistance = 22
+
+        for axis = 1, 3 do
+            local x2, y2 = worldToViewport(bonePosition + axes[axis] * 34)
+            if x2 and y2 then
+                local distance = pointSegmentDistance(viewX, viewY, x1, y1, x2, y2)
+                if distance < bestDistance then
+                    bestDistance = distance
+                    bestAxis = axis
+                end
+            end
+        end
+
+        return bestAxis
+    end
+
+    local function drawSceneGridAndGizmo(floorPosition)
+        local gridX = floorPosition[1]
+        local gridY = floorPosition[2]
+        local gridZ = floorPosition[3] + 0.35
+
+        -- Dynamic tiled grid around the scene center.
+        render.setColor(Color(245, 248, 255, 42))
+        for index = -16, 16 do
+            local offset = index * 16
+            render.draw3DLine(
+                Vector(gridX - 256, gridY + offset, gridZ),
+                Vector(gridX + 256, gridY + offset, gridZ),
+                true
+            )
+            render.draw3DLine(
+                Vector(gridX + offset, gridY - 256, gridZ),
+                Vector(gridX + offset, gridY + 256, gridZ),
+                true
+            )
+        end
+
+        -- World axes.
+        render.setColor(Color(255, 95, 95, 230))
+        render.draw3DLine(
+            Vector(gridX - 80, gridY, gridZ + 0.1),
+            Vector(gridX + 80, gridY, gridZ + 0.1),
+            true
+        )
+
+        render.setColor(Color(105, 235, 150, 230))
+        render.draw3DLine(
+            Vector(gridX, gridY - 80, gridZ + 0.1),
+            Vector(gridX, gridY + 80, gridZ + 0.1),
+            true
+        )
+
+        render.setColor(Color(105, 160, 255, 230))
+        render.draw3DLine(
+            Vector(gridX, gridY, gridZ),
+            Vector(gridX, gridY, gridZ + 90),
+            true
+        )
+
+        if not previewEntity or not previewEntity:isValid() then return end
+        if selectedBone < 0 or selectedBone >= boneCount then return end
+
+        local ok, bonePosition = pcall(function()
+            return previewEntity:getBonePosition(selectedBone)
+        end)
+        if not ok or not bonePosition then return end
+
+        local axes = {
+            Vector(1, 0, 0),
+            Vector(0, 1, 0),
+            Vector(0, 0, 1)
+        }
+        local colors = {
+            Color(255, 80, 80, 255),
+            Color(90, 245, 130, 255),
+            Color(90, 155, 255, 255)
+        }
+
+        for axis = 1, 3 do
+            render.setColor(colors[axis])
+            local endpoint = bonePosition + axes[axis] * 34
+            render.draw3DLine(bonePosition, endpoint, false)
+            render.draw3DSphere(endpoint, 2.8, 8, 8, false)
+        end
+
+        render.setColor(Color(255, 255, 255, 220))
+        render.draw3DSphere(bonePosition, 3.5, 8, 8, false)
+    end
+
     local function buildExport()
         local frames = sortedKeyframes()
         local lines = {}
