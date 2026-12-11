@@ -953,6 +953,211 @@ else
         currentLayout = layout
         uiButtons = {}
 
+        local x, y = layout.x, layout.y
+        local width, height = layout.width, layout.height
+        local leftX, leftY, leftWidth = layout.leftX, layout.leftY, layout.leftWidth
+        local centerX, centerY = layout.centerX, layout.centerY
+        local centerWidth, centerHeight = layout.centerWidth, layout.centerHeight
+        local rightX, rightY, rightWidth = layout.rightX, layout.rightY, layout.rightWidth
+        local timelineY = layout.timelineY
+
+        -- Main editor frame.
+        drawRect(x, y, width, height, C_BACKGROUND)
+        drawRect(x, y, width, 46, C_PANEL)
+        drawText(x + 17, y + 11, "AETHER ANIMATOR", C_TEXT, fontTitle)
+        drawText(x + 205, y + 16,
+            "SCENE EDITOR  |  G TOGGLE  |  1 SELECT  2 MOVE  3 ROTATE  4 SCALE",
+            C_MUTED, fontSmall)
+        addButton("close", x + width - 104, y + 7, 92, 32, "CLOSE", false)
+
+        -- Bone hierarchy.
+        drawRect(leftX, leftY, leftWidth, timelineY - leftY - 12, C_PANEL)
+        drawText(leftX + 11, leftY + 10, "HIERARCHY", C_TEXT, fontBody)
+        drawRect(leftX + 8, leftY + 35, leftWidth - 16, 1, C_BORDER)
+
+        local listTop = leftY + 43
+        local rowHeight = 20
+        local listHeight = timelineY - listTop - 48
+        local visibleRows = math.max(1, math.floor(listHeight / rowHeight))
+
+        for row = 1, visibleRows do
+            local bone = boneOffset + row - 1
+            if bone < boneCount then
+                local name = previewEntity and previewEntity:isValid()
+                    and previewEntity:getBoneName(bone) or ("Bone " .. tostring(bone))
+
+                if not name or name == "" then name = "Bone " .. tostring(bone) end
+
+                local rowY = listTop + (row - 1) * rowHeight
+                local active = bone == selectedBone
+
+                drawRect(leftX + 6, rowY, leftWidth - 12, rowHeight - 1,
+                    active and C_ACCENT or C_PANEL_ALT)
+                drawText(leftX + 11, rowY + 3,
+                    tostring(bone) .. "  " .. name, C_TEXT, fontSmall)
+
+                uiButtons[#uiButtons + 1] = {
+                    id = "bone:" .. tostring(bone),
+                    x = leftX + 6,
+                    y = rowY,
+                    width = leftWidth - 12,
+                    height = rowHeight
+                }
+            end
+        end
+
+        addButton("bones_up", leftX + 8, timelineY - 43, 62, 25, "UP", false)
+        addButton("bones_down", leftX + 76, timelineY - 43, 76, 25, "DOWN", false)
+        drawText(leftX + 160, timelineY - 37, "Bones: " .. tostring(boneCount), C_MUTED, fontSmall)
+
+        -- Central 3D viewport.
+        drawRect(centerX, centerY, centerWidth, centerHeight, C_PANEL)
+        drawRect(centerX + 1, centerY + 1, centerWidth - 2, centerHeight - 2,
+            Color(12, 15, 21, 255))
+
+        if viewportReady then
+            render.setRenderTargetTexture(VIEWPORT_RT)
+            render.drawTexturedRectUV(
+                centerX + 1, centerY + 1,
+                centerWidth - 2, centerHeight - 2,
+                0, 0, 1, VIEWPORT_RT_H / 1024
+            )
+            render.setRenderTargetTexture(nil)
+        end
+
+        drawRect(centerX + 10, centerY + 10, 168, 25, Color(12, 15, 21, 205))
+        drawText(centerX + 18, centerY + 15, "3D SCENE  |  ORBIT: MMB", C_TEXT, fontSmall)
+
+        local modelStatus = (previewEntity and previewEntity:isValid())
+            and "MODEL CONNECTED" or "NO MODEL - USE SPAWN"
+        drawRect(centerX + centerWidth - 174, centerY + 10, 164, 25, Color(12, 15, 21, 205))
+        drawText(centerX + centerWidth - 166, centerY + 15, modelStatus,
+            (previewEntity and previewEntity:isValid()) and C_GREEN or C_MUTED, fontSmall)
+
+        drawRect(centerX + 10, centerY + centerHeight - 31, 390, 22, Color(12, 15, 21, 205))
+        drawText(centerX + 17, centerY + centerHeight - 26,
+            "MMB ORBIT  |  WHEEL ZOOM  |  SHIFT+MMB PAN  |  LMB SELECT / TRANSFORM",
+            C_MUTED, fontSmall)
+
+        -- Inspector panel.
+        drawRect(rightX, rightY, rightWidth, timelineY - rightY - 12, C_PANEL)
+        drawText(rightX + 11, rightY + 10, "INSPECTOR", C_TEXT, fontBody)
+        drawRect(rightX + 8, rightY + 35, rightWidth - 16, 1, C_BORDER)
+
+        local modelY = rightY + 43
+        drawText(rightX + 10, modelY, "PREVIEW MODEL", C_MUTED, fontSmall)
+        addButton("model_prev", rightX + 9, modelY + 20, 66, 27, "<", false)
+        drawText(rightX + 82, modelY + 26, MODEL_CHOICES[selectedModel].label, C_ACCENT, fontSmall)
+        addButton("model_next", rightX + rightWidth - 76, modelY + 20, 66, 27, ">", false)
+        addButton("spawn", rightX + 9, modelY + 53, rightWidth - 18, 29,
+            "SPAWN AT SCENE CENTER", true)
+
+        local modeY = modelY + 93
+        drawText(rightX + 10, modeY, "TOOL MODE", C_MUTED, fontSmall)
+
+        local modeGap = 6
+        local modeW = math.floor((rightWidth - 30 - modeGap) / 2)
+        local modeH = 27
+        local modeButtons = {
+            { 1, "1  SELECT" },
+            { 2, "2  MOVE" },
+            { 3, "3  ROTATE" },
+            { 4, "4  SCALE" }
+        }
+
+        for index = 1, 4 do
+            local col = (index - 1) % 2
+            local row = math.floor((index - 1) / 2)
+            local bx = rightX + 9 + col * (modeW + modeGap)
+            local by = modeY + 19 + row * (modeH + 5)
+            addButton("mode:" .. tostring(modeButtons[index][1]),
+                bx, by, modeW, modeH, modeButtons[index][2],
+                toolMode == modeButtons[index][1])
+        end
+
+        local transformY = modeY + 85
+        drawRect(rightX + 7, transformY, rightWidth - 14, 1, C_BORDER)
+        drawText(rightX + 10, transformY + 9, "SELECTED BONE", C_MUTED, fontSmall)
+
+        local selectedName = "None"
+        if previewEntity and previewEntity:isValid() and boneCount > 0 then
+            selectedName = previewEntity:getBoneName(selectedBone) or ("Bone " .. tostring(selectedBone))
+        end
+        drawText(rightX + 10, transformY + 29,
+            tostring(selectedBone) .. "  " .. selectedName, C_ACCENT, fontSmall)
+
+        local colGap = 5
+        local colW = math.floor((rightWidth - 30 - colGap * 2) / 3)
+        local axisLabels = { "X", "Y", "Z" }
+
+        local function drawTransformRow(label, values, category, yRow, minusText, plusText)
+            drawText(rightX + 10, yRow, label, C_MUTED, fontSmall)
+
+            for axis = 1, 3 do
+                local bx = rightX + 9 + (axis - 1) * (colW + colGap)
+                local value = values and values[axis] or (category == "scl" and 1 or 0)
+
+                drawText(bx, yRow + 19,
+                    axisLabels[axis] .. " " .. numberText(value),
+                    C_TEXT, fontSmall)
+
+                local halfW = math.floor((colW - 4) / 2)
+                addButton(category .. axis .. "_minus", bx, yRow + 38, halfW, 22, minusText, false)
+                addButton(category .. axis .. "_plus", bx + halfW + 4, yRow + 38,
+                    halfW, 22, plusText, false)
+            end
+        end
+
+        local transformRowY = transformY + 53
+        drawTransformRow("ROTATION", poseAngles[selectedBone], "rot",
+            transformRowY, "-5", "+5")
+        transformRowY = transformRowY + 67
+        drawTransformRow("POSITION OFFSET", posePositions[selectedBone], "pos",
+            transformRowY, "-1", "+1")
+        transformRowY = transformRowY + 67
+        drawTransformRow("BONE SCALE", poseScales[selectedBone], "scl",
+            transformRowY, "-.1", "+.1")
+
+        addButton("camera_reset", rightX + 9, timelineY - 43,
+            rightWidth - 18, 25, "RESET VIEW", false)
+
+        -- Timeline across the bottom of the complete editor.
+        drawRect(x + 12, timelineY, width - 24, 118, C_PANEL)
+        drawText(x + 24, timelineY + 8, "TIMELINE", C_TEXT, fontBody)
+        drawText(x + 128, timelineY + 12,
+            "FRAME " .. tostring(currentFrame) .. " / " .. tostring(maxFrame) ..
+            "    " .. tostring(playbackFPS) .. " FPS",
+            C_MUTED, fontSmall)
+
+        local frameStartX = x + 24
+        local frameY = timelineY + 36
+        local frameW = math.floor((width - 48) / 12)
+
+        for frame = 1, 12 do
+            local frameX = frameStartX + (frame - 1) * frameW
+            local saved = keyframes[frame] ~= nil
+            addButton("frame:" .. tostring(frame),
+                frameX, frameY, frameW - 3, 21,
+                (saved and "*" or "") .. tostring(frame),
+                currentFrame == frame or saved)
+        end
+
+        local actionY = timelineY + 66
+        addButton("frame_prev", x + 24, actionY, 62, 28, "PREV", false)
+        addButton("frame_next", x + 92, actionY, 62, 28, "NEXT", false)
+        addButton("key_save", x + 160, actionY, 94, 28, "SAVE KEY", true)
+        addButton("key_delete", x + 260, actionY, 76, 28, "DELETE", false)
+        addButton("play", x + 342, actionY, 86, 28, playing and "STOP" or "PLAY", playing)
+        addButton("export", x + 434, actionY, 112, 28, "EXPORT TXT", false)
+        drawText(x + 565, actionY + 7, statusText, C_MUTED, fontSmall)
+    end
+
+        local screenWidth, screenHeight = render.getResolution()
+        local layout = calculateLayout(screenWidth, screenHeight)
+
+        currentLayout = layout
+        uiButtons = {}
+
         local x = layout.x
         local y = layout.y
         local width = layout.width
