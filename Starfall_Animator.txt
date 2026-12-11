@@ -525,19 +525,20 @@ else
                     angleLerp(a[3], b[3], fraction),
                     a[4] + (b[4] - a[4]) * fraction,
                     a[5] + (b[5] - a[5]) * fraction,
-                    a[6] + (b[6] - a[6]) * fraction
+                    a[6] + (b[6] - a[6]) * fraction,
+                    a[7] + (b[7] - a[7]) * fraction,
+                    a[8] + (b[8] - a[8]) * fraction,
+                    a[9] + (b[9] - a[9]) * fraction
                 }
 
                 poseAngles[bone] = {
-                    packet[bone][1],
-                    packet[bone][2],
-                    packet[bone][3]
+                    packet[bone][1], packet[bone][2], packet[bone][3]
                 }
-
                 posePositions[bone] = {
-                    packet[bone][4],
-                    packet[bone][5],
-                    packet[bone][6]
+                    packet[bone][4], packet[bone][5], packet[bone][6]
+                }
+                poseScales[bone] = {
+                    packet[bone][7], packet[bone][8], packet[bone][9]
                 }
             end
         end
