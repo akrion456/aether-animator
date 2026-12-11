@@ -325,6 +325,7 @@ else
     local function refreshBones()
         poseAngles = {}
         posePositions = {}
+        poseScales = {}
         boneCount = 0
         selectedBone = 0
         boneOffset = 0
@@ -336,17 +337,16 @@ else
         for bone = 0, boneCount - 1 do
             local angle = previewEntity:getManipulateBoneAngles(bone)
             local position = previewEntity:getManipulateBonePosition(bone)
+            local scale = previewEntity:getManipulateBoneScale(bone)
 
             poseAngles[bone] = {
-                safeNumber(angle[1]),
-                safeNumber(angle[2]),
-                safeNumber(angle[3])
+                safeNumber(angle[1]), safeNumber(angle[2]), safeNumber(angle[3])
             }
-
             posePositions[bone] = {
-                safeNumber(position[1]),
-                safeNumber(position[2]),
-                safeNumber(position[3])
+                safeNumber(position[1]), safeNumber(position[2]), safeNumber(position[3])
+            }
+            poseScales[bone] = {
+                safeNumber(scale[1]), safeNumber(scale[2]), safeNumber(scale[3])
             }
         end
     end
