@@ -1,0 +1,996 @@
+--@name Aether Animator
+--@author Akrion
+--@shared
+
+--[[
+    Aether Animator
+    Single-file StarfallEx animation editor.
+
+    Controls:
+      G               Open / close editor
+      Mouse           Use the editor buttons
+      Spawn Preview   Create a networked NPC preview near the chip
+      Bone list       Select a bone
+      Rotation        Adjust pitch / yaw / roll
+      Position        Adjust bone offset X / Y / Z
+      Save Key        Save the current pose as a keyframe
+      Play            Play keyframes with interpolation
+      Export          Write Aether_Animation_Export.txt to Starfall file data
+
+    Required permissions (client):
+      input
+      input.enablecursor
+      render.hud
+      entities.setRenderProperty
+      file.write (for export)
+
+    Required permissions (server):
+      prop.create
+
+    Notes:
+      - The preview entity is created by the server and sent to every client.
+      - Every client applies the received bone pose locally. This is the
+        StarfallEx pattern used by the official Basic Bone Manipulation example.
+      - A public server can deny spawning or bone rendering permissions.
+      - This build uses networked NPC preview actors (G-Man / Barney / Citizen).
+        It does not alter player models and cannot bypass server permissions.
+]]
+
+local NET_SPAWN_REQUEST = "AA_SpawnRequest"
+local NET_ENTITY         = "AA_PreviewEntity"
+local NET_POSE_REQUEST   = "AA_PoseRequest"
+local NET_POSE_APPLY     = "AA_PoseApply"
+local NET_STATUS         = "AA_Status"
+
+local KEY_G = 17       -- StarfallEx enum.lua: KEY.G = 17
+local MOUSE_LEFT = 107 -- StarfallEx enum.lua: MOUSE.LEFT = 107
+
+local MODEL_CHOICES = {
+    { class = "npc_gman",    label = "G-Man" },
+    { class = "npc_barney",  label = "Barney" },
+    { class = "npc_citizen", label = "Citizen" }
+}
+
+if SERVER then
+
+    local previewEntity = nil
+    local lastPoseTime = 0
+
+    local allowedModels = {
+        npc_gman = true,
+        npc_barney = true,
+        npc_citizen = true
+    }
+
+    local function sendStatus(ply, message)
+        if not ply or not ply:isValid() then return end
+
+        net.start(NET_STATUS)
+        net.writeString(message)
+        net.send(ply)
+    end
+
+    local function sendPreview(ply)
+        if not previewEntity or not previewEntity:isValid() then return end
+
+        net.start(NET_ENTITY)
+        net.writeEntity(previewEntity)
+
+        if ply then
+            net.send(ply)
+        else
+            net.send()
+        end
+    end
+
+    -- Do not spawn anything automatically. The editor's Spawn button
+    -- sends this request after the user opens the UI.
+    net.receive(NET_SPAWN_REQUEST, function(_, ply)
+        if ply ~= owner() then return end
+
+        local class = net.readString()
+        if not allowedModels[class] then
+            sendStatus(ply, "Model selection rejected by the chip.")
+            return
+        end
+
+        local ok, newEntity = pcall(function()
+            return prop.createSent(
+                chip():getPos() + Vector(96, 0, 12),
+                Angle(0, 0, 0),
+                class,
+                true
+            )
+        end)
+
+        if not ok or not newEntity or not newEntity:isValid() then
+            sendStatus(ply, "Spawn failed. The server may deny prop.create.")
+            return
+        end
+
+        if previewEntity and previewEntity:isValid() then
+            pcall(function() previewEntity:remove() end)
+        end
+
+        previewEntity = newEntity
+        sendPreview()
+        sendStatus(ply, "Preview spawned: " .. class)
+    end)
+
+    -- The owner is the only client allowed to submit pose changes.
+    -- The server validates the payload and broadcasts only bounded numbers.
+    net.receive(NET_POSE_REQUEST, function(_, ply)
+        if ply ~= owner() then return end
+        if not previewEntity or not previewEntity:isValid() then return end
+
+        local now = timer.curtime()
+        if now - lastPoseTime < 0.025 then return end
+        lastPoseTime = now
+
+        local incoming = net.readTable()
+        if type(incoming) ~= "table" then return end
+
+        local boneCount = previewEntity:getBoneCount()
+        local safePose = {}
+
+        local function boundedNumber(value, low, high)
+            if type(value) ~= "number" or value ~= value then return 0 end
+            return math.max(low, math.min(high, value))
+        end
+
+        for bone, values in pairs(incoming) do
+            if type(bone) == "number"
+                and bone == math.floor(bone)
+                and bone >= 0
+                and bone < boneCount
+                and type(values) == "table"
+            then
+                safePose[bone] = {
+                    boundedNumber(values[1], -180, 180),
+                    boundedNumber(values[2], -180, 180),
+                    boundedNumber(values[3], -180, 180),
+                    boundedNumber(values[4], -24, 24),
+                    boundedNumber(values[5], -24, 24),
+                    boundedNumber(values[6], -24, 24)
+                }
+            end
+        end
+
+        if next(safePose) == nil then return end
+
+        net.start(NET_POSE_APPLY)
+        net.writeTable(safePose)
+        net.writeEntity(previewEntity)
+        net.send()
+    end)
+
+    -- Send the current preview to clients that load the chip later.
+    hook.add("ClientInitialized", "AetherAnimator_InitialSync", function(ply)
+        sendPreview(ply)
+    end)
+
+    hook.add("Removed", "AetherAnimator_Cleanup", function()
+        if previewEntity and previewEntity:isValid() then
+            pcall(function() previewEntity:remove() end)
+        end
+        previewEntity = nil
+    end)
+
+else
+
+    ----------------------------------------------------------------------
+    -- CLIENT
+    ----------------------------------------------------------------------
+
+    local editorOpen = false
+    local previewEntity = nil
+    local statusText = "Press G to open Aether Animator."
+
+    local selectedModel = 1
+    local selectedBone = 0
+    local boneCount = 0
+    local boneOffset = 0
+
+    local currentFrame = 1
+    local maxFrame = 180
+    local playbackFPS = 12
+    local playing = false
+    local playbackFrame = 1
+    local nextPlaybackTime = 0
+
+    -- poseAngles[bone] = { pitch, yaw, roll }
+    -- posePositions[bone] = { x, y, z }
+    local poseAngles = {}
+    local posePositions = {}
+    local keyframes = {}
+
+    local uiButtons = {}
+    local currentLayout = nil
+
+    local fontTitle = render.createFont("Roboto", 23, 700, true)
+    local fontBody = render.createFont("Roboto", 16, 500, true)
+    local fontSmall = render.createFont("Roboto", 13, 500, true)
+
+    local C_BACKGROUND = Color(15, 18, 25, 245)
+    local C_PANEL = Color(24, 29, 39, 255)
+    local C_PANEL_ALT = Color(31, 38, 51, 255)
+    local C_BORDER = Color(57, 68, 87, 255)
+    local C_TEXT = Color(235, 239, 247, 255)
+    local C_MUTED = Color(145, 157, 177, 255)
+    local C_ACCENT = Color(105, 151, 255, 255)
+    local C_GREEN = Color(92, 207, 151, 255)
+    local C_RED = Color(220, 105, 105, 255)
+
+    local function setStatus(message)
+        statusText = tostring(message)
+    end
+
+    local function safeNumber(value)
+        if type(value) ~= "number" or value ~= value then return 0 end
+        return value
+    end
+
+    local function copyPoseValue(value)
+        return {
+            safeNumber(value[1]),
+            safeNumber(value[2]),
+            safeNumber(value[3]),
+            safeNumber(value[4]),
+            safeNumber(value[5]),
+            safeNumber(value[6])
+        }
+    end
+
+    local function refreshBones()
+        poseAngles = {}
+        posePositions = {}
+        boneCount = 0
+        selectedBone = 0
+        boneOffset = 0
+
+        if not previewEntity or not previewEntity:isValid() then return end
+
+        boneCount = previewEntity:getBoneCount()
+
+        for bone = 0, boneCount - 1 do
+            local angle = previewEntity:getManipulateBoneAngles(bone)
+            local position = previewEntity:getManipulateBonePosition(bone)
+
+            poseAngles[bone] = {
+                safeNumber(angle[1]),
+                safeNumber(angle[2]),
+                safeNumber(angle[3])
+            }
+
+            posePositions[bone] = {
+                safeNumber(position[1]),
+                safeNumber(position[2]),
+                safeNumber(position[3])
+            }
+        end
+    end
+
+    local function makePosePacket(bone)
+        local angle = poseAngles[bone] or { 0, 0, 0 }
+        local position = posePositions[bone] or { 0, 0, 0 }
+
+        return {
+            angle[1], angle[2], angle[3],
+            position[1], position[2], position[3]
+        }
+    end
+
+    local function applyLocalPose(entity, pose)
+        if not entity or not entity:isValid() then return end
+
+        for bone, values in pairs(pose) do
+            if type(bone) == "number" and type(values) == "table" then
+                local angle = Angle(
+                    safeNumber(values[1]),
+                    safeNumber(values[2]),
+                    safeNumber(values[3])
+                )
+
+                local position = Vector(
+                    safeNumber(values[4]),
+                    safeNumber(values[5]),
+                    safeNumber(values[6])
+                )
+
+                local ok = pcall(function()
+                    entity:manipulateBoneAngles(bone, angle)
+                    entity:manipulateBonePosition(bone, position)
+                end)
+
+                if not ok then
+                    statusText = "Bone permission denied or unsupported bone."
+                end
+            end
+        end
+    end
+
+    local function sendPosePacket(pose)
+        if not previewEntity or not previewEntity:isValid() then
+            setStatus("Spawn a preview model first.")
+            return
+        end
+
+        net.start(NET_POSE_REQUEST)
+        net.writeTable(pose)
+        net.send()
+    end
+
+    local function sendSelectedBone()
+        if not previewEntity or not previewEntity:isValid() then return end
+        if selectedBone < 0 or selectedBone >= boneCount then return end
+
+        local packet = {
+            [selectedBone] = makePosePacket(selectedBone)
+        }
+
+        -- Apply locally for immediate feedback, then let the server relay
+        -- the validated pose to every connected client.
+        applyLocalPose(previewEntity, packet)
+        sendPosePacket(packet)
+    end
+
+    local function changeSelected(axis, amount, isPosition)
+        if not previewEntity or not previewEntity:isValid() then
+            setStatus("Spawn a preview model first.")
+            return
+        end
+
+        if selectedBone < 0 or selectedBone >= boneCount then return end
+
+        local values
+        if isPosition then
+            values = posePositions[selectedBone]
+        else
+            values = poseAngles[selectedBone]
+        end
+
+        if not values then return end
+
+        local limit = isPosition and 24 or 180
+        values[axis] = math.max(-limit, math.min(limit, values[axis] + amount))
+
+        sendSelectedBone()
+    end
+
+    local function saveKeyframe()
+        if not previewEntity or not previewEntity:isValid() then
+            setStatus("Spawn a preview model before saving keyframes.")
+            return
+        end
+
+        local pose = {}
+        for bone = 0, boneCount - 1 do
+            pose[bone] = makePosePacket(bone)
+        end
+
+        keyframes[currentFrame] = pose
+        setStatus("Keyframe saved at frame " .. currentFrame .. ".")
+    end
+
+    local function sortedKeyframes()
+        local frames = {}
+
+        for frame, _ in pairs(keyframes) do
+            if type(frame) == "number" then
+                frames[#frames + 1] = frame
+            end
+        end
+
+        table.sort(frames)
+        return frames
+    end
+
+    local function angleLerp(a, b, fraction)
+        local difference = (b - a) % 360
+        if difference > 180 then difference = difference - 360 end
+        return a + difference * fraction
+    end
+
+    local function applyFrameAt(frameValue)
+        if not previewEntity or not previewEntity:isValid() then return end
+
+        local frames = sortedKeyframes()
+        if #frames == 0 then
+            setStatus("No keyframes to play.")
+            playing = false
+            return
+        end
+
+        local beforeFrame = frames[1]
+        local afterFrame = frames[#frames]
+
+        for _, frame in ipairs(frames) do
+            if frame <= frameValue then beforeFrame = frame end
+            if frame >= frameValue then
+                afterFrame = frame
+                break
+            end
+        end
+
+        local beforePose = keyframes[beforeFrame]
+        local afterPose = keyframes[afterFrame]
+        local fraction = 0
+
+        if afterFrame ~= beforeFrame then
+            fraction = (frameValue - beforeFrame) / (afterFrame - beforeFrame)
+        end
+
+        local packet = {}
+
+        for bone = 0, boneCount - 1 do
+            local a = beforePose[bone]
+            local b = afterPose[bone] or a
+
+            if not a then
+                a = b
+            end
+
+            if a and b then
+                packet[bone] = {
+                    angleLerp(a[1], b[1], fraction),
+                    angleLerp(a[2], b[2], fraction),
+                    angleLerp(a[3], b[3], fraction),
+                    a[4] + (b[4] - a[4]) * fraction,
+                    a[5] + (b[5] - a[5]) * fraction,
+                    a[6] + (b[6] - a[6]) * fraction
+                }
+
+                poseAngles[bone] = {
+                    packet[bone][1],
+                    packet[bone][2],
+                    packet[bone][3]
+                }
+
+                posePositions[bone] = {
+                    packet[bone][4],
+                    packet[bone][5],
+                    packet[bone][6]
+                }
+            end
+        end
+
+        currentFrame = math.max(1, math.min(maxFrame, math.floor(frameValue + 0.5)))
+        applyLocalPose(previewEntity, packet)
+        sendPosePacket(packet)
+    end
+
+    local function numberText(value)
+        value = safeNumber(value)
+        if math.abs(value) < 0.0005 then value = 0 end
+        return string.format("%.1f", value)
+    end
+
+    local function buildExport()
+        local frames = sortedKeyframes()
+        local lines = {}
+
+        lines[#lines + 1] = "-- Aether Animator export"
+        lines[#lines + 1] = "-- Pose data: { Angle(pitch, yaw, roll), Vector(x, y, z) }"
+        lines[#lines + 1] = "local animation = {"
+        lines[#lines + 1] = "    fps = " .. tostring(playbackFPS) .. ","
+        lines[#lines + 1] = "    frames = {"
+
+        for _, frame in ipairs(frames) do
+            lines[#lines + 1] = "        [" .. tostring(frame) .. "] = {"
+
+            local pose = keyframes[frame]
+            for bone = 0, boneCount - 1 do
+                local values = pose[bone]
+                if values then
+                    lines[#lines + 1] =
+                        "            [" .. tostring(bone) .. "] = { Angle(" ..
+                        tostring(values[1]) .. ", " ..
+                        tostring(values[2]) .. ", " ..
+                        tostring(values[3]) .. "), Vector(" ..
+                        tostring(values[4]) .. ", " ..
+                        tostring(values[5]) .. ", " ..
+                        tostring(values[6]) .. ") },"
+                end
+            end
+
+            lines[#lines + 1] = "        },"
+        end
+
+        lines[#lines + 1] = "    }"
+        lines[#lines + 1] = "}"
+        lines[#lines + 1] = ""
+        lines[#lines + 1] = "return animation"
+
+        return table.concat(lines, "\n")
+    end
+
+    local function exportAnimation()
+        if #sortedKeyframes() == 0 then
+            setStatus("Save at least one keyframe before exporting.")
+            return
+        end
+
+        local exportText = buildExport()
+        local ok, err = pcall(function()
+            file.write("Aether_Animation_Export.txt", exportText)
+        end)
+
+        if ok then
+            setStatus("Export saved: data/sf_filedata/Aether_Animation_Export.txt")
+            printConsole("[Aether Animator] Export written to data/sf_filedata/Aether_Animation_Export.txt")
+        else
+            setStatus("Export failed. Grant file.write permission. " .. tostring(err))
+            printConsole("[Aether Animator] Export failed: " .. tostring(err))
+        end
+    end
+
+    local function requestSpawn()
+        local choice = MODEL_CHOICES[selectedModel]
+
+        net.start(NET_SPAWN_REQUEST)
+        net.writeString(choice.class)
+        net.send()
+
+        setStatus("Spawn request sent: " .. choice.label)
+    end
+
+    local function drawRect(x, y, width, height, color)
+        render.setColor(color)
+        render.drawRect(x, y, width, height)
+    end
+
+    local function drawText(x, y, value, color, font)
+        render.setColor(color)
+        render.setFont(font)
+        render.drawSimpleText(x, y, tostring(value))
+    end
+
+    local function addButton(id, x, y, width, height, label, active)
+        uiButtons[#uiButtons + 1] = {
+            id = id,
+            x = x,
+            y = y,
+            width = width,
+            height = height
+        }
+
+        drawRect(
+            x, y, width, height,
+            active and C_ACCENT or C_PANEL_ALT
+        )
+
+        drawRect(x, y + height - 1, width, 1, C_BORDER)
+        drawText(x + 8, y + 6, label, C_TEXT, fontSmall)
+    end
+
+    local function calculateLayout(screenWidth, screenHeight)
+        local width = math.floor(math.min(screenWidth - 32, 1180))
+        local height = math.floor(math.min(screenHeight - 32, 760))
+        width = math.max(640, width)
+        height = math.max(480, height)
+
+        local x = math.floor((screenWidth - width) * 0.5)
+        local y = math.floor((screenHeight - height) * 0.5)
+        local leftWidth = math.floor(width * 0.29)
+        local rightX = x + leftWidth + 18
+        local rightWidth = width - leftWidth - 30
+
+        return {
+            x = x,
+            y = y,
+            width = width,
+            height = height,
+            leftX = x + 12,
+            leftY = y + 62,
+            leftWidth = leftWidth,
+            rightX = rightX,
+            rightY = y + 62,
+            rightWidth = rightWidth,
+            bottomY = y + height - 150
+        }
+    end
+
+    local function drawEditor()
+        if not editorOpen then return end
+
+        local screenWidth, screenHeight = render.getResolution()
+        local layout = calculateLayout(screenWidth, screenHeight)
+
+        currentLayout = layout
+        uiButtons = {}
+
+        local x = layout.x
+        local y = layout.y
+        local width = layout.width
+        local height = layout.height
+        local leftX = layout.leftX
+        local leftY = layout.leftY
+        local leftWidth = layout.leftWidth
+        local rightX = layout.rightX
+        local rightY = layout.rightY
+        local rightWidth = layout.rightWidth
+
+        -- Main window and header
+        drawRect(x, y, width, height, C_BACKGROUND)
+        drawRect(x, y, width, 48, C_PANEL)
+        drawText(x + 17, y + 12, "AETHER ANIMATOR", C_TEXT, fontTitle)
+        drawText(x + width - 116, y + 17, "[ G ] CLOSE", C_MUTED, fontSmall)
+        addButton("close", x + width - 112, y + 7, 100, 34, "CLOSE", false)
+
+        -- Left bone hierarchy
+        drawRect(leftX, leftY, leftWidth, height - 224, C_PANEL)
+        drawText(leftX + 12, leftY + 10, "BONE HIERARCHY", C_TEXT, fontBody)
+
+        local listTop = leftY + 40
+        local rowHeight = 21
+        local listHeight = height - 292
+        local visibleRows = math.max(1, math.floor(listHeight / rowHeight))
+
+        for row = 1, visibleRows do
+            local bone = boneOffset + row - 1
+
+            if bone < boneCount then
+                local name = previewEntity:getBoneName(bone)
+                if not name or name == "" then
+                    name = "Bone " .. tostring(bone)
+                end
+
+                local active = bone == selectedBone
+                local rowY = listTop + (row - 1) * rowHeight
+
+                drawRect(
+                    leftX + 7, rowY,
+                    leftWidth - 14, rowHeight - 1,
+                    active and C_ACCENT or C_PANEL_ALT
+                )
+
+                drawText(
+                    leftX + 13, rowY + 3,
+                    tostring(bone) .. "  " .. name,
+                    C_TEXT, fontSmall
+                )
+
+                uiButtons[#uiButtons + 1] = {
+                    id = "bone:" .. tostring(bone),
+                    x = leftX + 7,
+                    y = rowY,
+                    width = leftWidth - 14,
+                    height = rowHeight
+                }
+            end
+        end
+
+        addButton("bones_up", leftX + 8, leftY + height - 250, 58, 25, "UP", false)
+        addButton("bones_down", leftX + 72, leftY + height - 250, 72, 25, "DOWN", false)
+
+        drawText(
+            leftX + 12, leftY + height - 214,
+            "Bones: " .. tostring(boneCount),
+            C_MUTED, fontSmall
+        )
+
+        -- Model controls
+        drawRect(rightX, rightY, rightWidth, 78, C_PANEL)
+        drawText(rightX + 12, rightY + 9, "PREVIEW MODEL", C_TEXT, fontBody)
+
+        local modelLabel = MODEL_CHOICES[selectedModel].label
+        addButton("model_prev", rightX + 12, rightY + 36, 76, 29, "< MODEL", false)
+        drawText(rightX + 100, rightY + 43, modelLabel, C_ACCENT, fontSmall)
+        addButton("model_next", rightX + 202, rightY + 36, 76, 29, "MODEL >", false)
+        addButton("spawn", rightX + 292, rightY + 36, 132, 29, "SPAWN PREVIEW", true)
+
+        -- Selected bone information
+        local transformY = rightY + 94
+        drawRect(rightX, transformY, rightWidth, 278, C_PANEL)
+        drawText(rightX + 12, transformY + 10, "TRANSFORM", C_TEXT, fontBody)
+
+        local selectedName = "No model"
+        if previewEntity and previewEntity:isValid() and boneCount > 0 then
+            selectedName = previewEntity:getBoneName(selectedBone) or ("Bone " .. selectedBone)
+        end
+
+        drawText(
+            rightX + 12, transformY + 39,
+            "Selected: " .. selectedName .. "  [" .. tostring(selectedBone) .. "]",
+            C_ACCENT, fontSmall
+        )
+
+        local colWidth = math.floor((rightWidth - 42) / 3)
+        local labels = { "PITCH", "YAW", "ROLL" }
+        local axisNames = { "p", "y", "r" }
+
+        drawText(rightX + 12, transformY + 70, "ROTATION", C_MUTED, fontSmall)
+
+        for axis = 1, 3 do
+            local colX = rightX + 12 + (axis - 1) * (colWidth + 9)
+            local value = 0
+
+            if poseAngles[selectedBone] then
+                value = poseAngles[selectedBone][axis]
+            end
+
+            drawText(colX, transformY + 94, labels[axis] .. "  " .. numberText(value), C_TEXT, fontSmall)
+            addButton("rot" .. axis .. "_minus", colX, transformY + 116, 62, 28, "- 5", false)
+            addButton("rot" .. axis .. "_plus", colX + 68, transformY + 116, 62, 28, "+ 5", false)
+        end
+
+        drawText(rightX + 12, transformY + 158, "POSITION OFFSET", C_MUTED, fontSmall)
+
+        local posLabels = { "X", "Y", "Z" }
+        for axis = 1, 3 do
+            local colX = rightX + 12 + (axis - 1) * (colWidth + 9)
+            local value = 0
+
+            if posePositions[selectedBone] then
+                value = posePositions[selectedBone][axis]
+            end
+
+            drawText(colX, transformY + 182, posLabels[axis] .. "  " .. numberText(value), C_TEXT, fontSmall)
+            addButton("pos" .. axis .. "_minus", colX, transformY + 204, 62, 28, "- 1", false)
+            addButton("pos" .. axis .. "_plus", colX + 68, transformY + 204, 62, 28, "+ 1", false)
+        end
+
+        -- Timeline and keyframe controls
+        local timelineY = y + height - 136
+        drawRect(rightX, timelineY, rightWidth, 112, C_PANEL)
+        drawText(rightX + 12, timelineY + 8, "TIMELINE", C_TEXT, fontBody)
+        drawText(
+            rightX + 112, timelineY + 12,
+            "FRAME " .. tostring(currentFrame) .. " / " .. tostring(maxFrame) ..
+            "    " .. tostring(playbackFPS) .. " FPS",
+            C_MUTED, fontSmall
+        )
+
+        local frameButtonY = timelineY + 38
+        local frameButtonWidth = math.floor((rightWidth - 30) / 12)
+
+        for frame = 1, 12 do
+            local frameX = rightX + 12 + (frame - 1) * frameButtonWidth
+            local saved = keyframes[frame] ~= nil
+            local active = currentFrame == frame
+
+            addButton(
+                "frame:" .. tostring(frame),
+                frameX, frameButtonY,
+                frameButtonWidth - 2, 22,
+                (saved and "*" or "") .. tostring(frame),
+                active or saved
+            )
+        end
+
+        local actionY = timelineY + 68
+        addButton("frame_prev", rightX + 12, actionY, 62, 29, "PREV", false)
+        addButton("frame_next", rightX + 80, actionY, 62, 29, "NEXT", false)
+        addButton("key_save", rightX + 148, actionY, 94, 29, "SAVE KEY", true)
+        addButton("key_delete", rightX + 248, actionY, 76, 29, "DELETE", false)
+        addButton("play", rightX + 330, actionY, 88, 29, playing and "STOP" or "PLAY", playing)
+        addButton("export", rightX + 424, actionY, 112, 29, "EXPORT TXT", false)
+
+        -- Status and usage hint
+        drawText(x + 16, y + height - 27, statusText, C_MUTED, fontSmall)
+        drawText(x + 16, y + 47, "Press G to toggle. Spawn a preview, select a bone, then set its transform.", C_MUTED, fontSmall)
+    end
+
+    local function handleButton(id)
+        if id == "close" then
+            editorOpen = false
+            pcall(function() input.enableCursor(false) end)
+            return
+        end
+
+        if id == "model_prev" then
+            selectedModel = selectedModel - 1
+            if selectedModel < 1 then selectedModel = #MODEL_CHOICES end
+            return
+        end
+
+        if id == "model_next" then
+            selectedModel = selectedModel + 1
+            if selectedModel > #MODEL_CHOICES then selectedModel = 1 end
+            return
+        end
+
+        if id == "spawn" then
+            requestSpawn()
+            return
+        end
+
+        if id == "bones_up" then
+            boneOffset = math.max(0, boneOffset - 8)
+            return
+        end
+
+        if id == "bones_down" then
+            boneOffset = math.min(math.max(0, boneCount - 1), boneOffset + 8)
+            return
+        end
+
+        if string.sub(id, 1, 5) == "bone:" then
+            selectedBone = tonumber(string.sub(id, 6)) or 0
+            return
+        end
+
+        if string.sub(id, 1, 6) == "frame:" then
+            currentFrame = tonumber(string.sub(id, 7)) or 1
+            if keyframes[currentFrame] then
+                applyFrameAt(currentFrame)
+            end
+            return
+        end
+
+        if id == "frame_prev" then
+            currentFrame = math.max(1, currentFrame - 1)
+            if keyframes[currentFrame] then applyFrameAt(currentFrame) end
+            return
+        end
+
+        if id == "frame_next" then
+            currentFrame = math.min(maxFrame, currentFrame + 1)
+            if keyframes[currentFrame] then applyFrameAt(currentFrame) end
+            return
+        end
+
+        if id == "key_save" then
+            saveKeyframe()
+            return
+        end
+
+        if id == "key_delete" then
+            keyframes[currentFrame] = nil
+            setStatus("Keyframe " .. currentFrame .. " deleted.")
+            return
+        end
+
+        if id == "play" then
+            if playing then
+                playing = false
+                setStatus("Playback stopped.")
+                return
+            end
+
+            local frames = sortedKeyframes()
+            if #frames < 1 then
+                setStatus("Save at least one keyframe first.")
+                return
+            end
+
+            playing = true
+            playbackFrame = frames[1] - 1
+            nextPlaybackTime = timer.realtime()
+            setStatus("Playback started.")
+            return
+        end
+
+        if id == "export" then
+            exportAnimation()
+            return
+        end
+
+        local rotationAxis = {
+            rot1_minus = { 1, -5 }, rot1_plus = { 1, 5 },
+            rot2_minus = { 2, -5 }, rot2_plus = { 2, 5 },
+            rot3_minus = { 3, -5 }, rot3_plus = { 3, 5 }
+        }
+
+        local positionAxis = {
+            pos1_minus = { 1, -1 }, pos1_plus = { 1, 1 },
+            pos2_minus = { 2, -1 }, pos2_plus = { 2, 1 },
+            pos3_minus = { 3, -1 }, pos3_plus = { 3, 1 }
+        }
+
+        if rotationAxis[id] then
+            changeSelected(rotationAxis[id][1], rotationAxis[id][2], false)
+            return
+        end
+
+        if positionAxis[id] then
+            changeSelected(positionAxis[id][1], positionAxis[id][2], true)
+            return
+        end
+    end
+
+    local function clickAt(mouseX, mouseY)
+        for _, button in ipairs(uiButtons) do
+            if mouseX >= button.x
+                and mouseX <= button.x + button.width
+                and mouseY >= button.y
+                and mouseY <= button.y + button.height
+            then
+                handleButton(button.id)
+                return
+            end
+        end
+    end
+
+    -- Networked entity created by the server.
+    net.receive(NET_ENTITY, function()
+        net.readEntity(function(entity)
+            if not entity or not entity:isValid() then
+                previewEntity = nil
+                boneCount = 0
+                return
+            end
+
+            previewEntity = entity
+            refreshBones()
+            setStatus("Preview ready. Select a bone from the hierarchy.")
+        end)
+    end)
+
+    -- Validated pose data relayed by the server to all clients.
+    net.receive(NET_POSE_APPLY, function()
+        local pose = net.readTable()
+
+        net.readEntity(function(entity)
+            if not entity or not entity:isValid() then return end
+            applyLocalPose(entity, pose)
+        end)
+    end)
+
+    net.receive(NET_STATUS, function()
+        setStatus(net.readString())
+    end)
+
+    -- InputPressed is the documented StarfallEx input hook.
+    -- KEY.G is 17 in the current StarfallEx enum table.
+    hook.add("inputpressed", "AetherAnimator_Input", function(button)
+        if button == KEY_G then
+            editorOpen = not editorOpen
+
+            local ok = pcall(function()
+                input.enableCursor(editorOpen)
+            end)
+
+            if not ok and editorOpen then
+                setStatus("Grant input.enablecursor permission to use mouse controls.")
+            end
+
+            return
+        end
+
+        if not editorOpen then return end
+
+        if button == MOUSE_LEFT then
+            local ok, mouseX, mouseY = pcall(function()
+                return input.getCursorPos()
+            end)
+
+            if ok and mouseX and mouseY then
+                clickAt(mouseX, mouseY)
+            else
+                setStatus("Mouse input unavailable. Grant input permission.")
+            end
+        end
+    end)
+
+    hook.add("drawhud", "AetherAnimator_DrawHUD", function()
+        drawEditor()
+    end)
+
+    hook.add("think", "AetherAnimator_Playback", function()
+        if not playing then return end
+
+        local now = timer.realtime()
+        if now < nextPlaybackTime then return end
+
+        local frames = sortedKeyframes()
+        if #frames == 0 then
+            playing = false
+            return
+        end
+
+        playbackFrame = playbackFrame + 1
+
+        if playbackFrame > frames[#frames] then
+            playbackFrame = frames[1]
+        end
+
+        applyFrameAt(playbackFrame)
+        nextPlaybackTime = now + (1 / playbackFPS)
+    end)
+
+    hook.add("Removed", "AetherAnimator_ClientCleanup", function()
+        pcall(function() input.enableCursor(false) end)
+    end)
+
+end
