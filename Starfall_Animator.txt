@@ -746,6 +746,62 @@ else
         render.draw3DSphere(bonePosition, 3.5, 8, 8, false)
     end
 
+    -- Allocate an off-screen scene target for the center viewport.
+    pcall(function()
+        render.createRenderTarget(VIEWPORT_RT)
+        viewportReady = true
+    end)
+
+    -- render.renderView is restricted to StarfallEx's RenderScene hook.
+    hook.add("renderscene", "AetherAnimator_ViewportScene", function()
+        if not editorOpen or not viewportReady then return end
+
+        local cameraOrigin, cameraAngles, _, floorPosition = getSceneCamera()
+
+        local ok, err = pcall(function()
+            render.selectRenderTarget(VIEWPORT_RT)
+            render.clear(Color(18, 22, 30, 255), true, true)
+
+            render.renderView({
+                origin = cameraOrigin,
+                angles = cameraAngles,
+                fov = CAMERA_FOV,
+                aspect = VIEWPORT_RT_W / VIEWPORT_RT_H,
+                x = 0,
+                y = 0,
+                w = VIEWPORT_RT_W,
+                h = VIEWPORT_RT_H,
+                znear = 2,
+                zfar = 16000,
+                drawviewer = false,
+                drawviewmodel = false
+            })
+
+            render.pushViewMatrix({
+                type = "3D",
+                origin = cameraOrigin,
+                angles = cameraAngles,
+                fov = CAMERA_FOV,
+                aspect = VIEWPORT_RT_W / VIEWPORT_RT_H,
+                x = 0,
+                y = 0,
+                w = VIEWPORT_RT_W,
+                h = VIEWPORT_RT_H,
+                znear = 2,
+                zfar = 16000
+            })
+
+            drawSceneGridAndGizmo(floorPosition)
+            render.popViewMatrix()
+            render.selectRenderTarget(nil)
+        end)
+
+        if not ok then
+            pcall(function() render.selectRenderTarget(nil) end)
+            setStatus("3D viewport error: " .. tostring(err))
+        end
+    end)
+
     local function buildExport()
         local frames = sortedKeyframes()
         local lines = {}
