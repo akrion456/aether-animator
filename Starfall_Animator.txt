@@ -193,6 +193,25 @@ else
     -- CLIENT
     ----------------------------------------------------------------------
 
+    -- Ask StarfallEx for the client-controlled permissions this editor needs.
+    -- The server connects the chip HUD above; this request is shown only once.
+    local permissionRequestReady = false
+    local permissionRequestSent = false
+
+    pcall(function()
+        setupPermissionRequest(
+            {
+                "input",
+                "input.enablecursor",
+                "render.hud",
+                "file.write"
+            },
+            "Aether Animator needs keyboard/mouse input, HUD rendering and file export permissions.",
+            true
+        )
+        permissionRequestReady = true
+    end)
+
     local editorOpen = false
     local previewEntity = nil
     local statusText = "Press G to open Aether Animator."
@@ -940,6 +959,38 @@ else
 
     net.receive(NET_STATUS, function()
         setStatus(net.readString())
+    end)
+
+    -- Wait until the server-side enableHud() call has reached this client,
+    -- then display StarfallEx's native permission dialog if needed.
+    hook.add("think", "AetherAnimator_PermissionRequest", function()
+        if not permissionRequestReady or permissionRequestSent then return end
+
+        local hudActive = false
+        local okHud = pcall(function()
+            hudActive = render.isHUDActive()
+        end)
+
+        if not okHud or not hudActive then return end
+
+        local satisfied = false
+        local okPermission = pcall(function()
+            satisfied = permissionRequestSatisfied()
+        end)
+
+        if okPermission and satisfied then
+            permissionRequestSent = true
+            return
+        end
+
+        local okSend = pcall(function()
+            sendPermissionRequest()
+        end)
+
+        if okSend then
+            permissionRequestSent = true
+            setStatus("Permission dialog opened. Approve input, cursor and HUD access.")
+        end
     end)
 
     -- InputPressed is the documented StarfallEx input hook.
