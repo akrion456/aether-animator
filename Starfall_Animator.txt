@@ -253,12 +253,24 @@ else
 
     local editorOpen = false
     local previewEntity = nil
+    local sceneFloor = nil
     local statusText = "Press G to open Aether Animator."
 
     local selectedModel = 1
     local selectedBone = 0
     local boneCount = 0
     local boneOffset = 0
+    local toolMode = 1
+
+    local cameraYaw = 35
+    local cameraPitch = 18
+    local cameraDistance = 220
+    local cameraPan = Vector(0, 0, 0)
+    local orbitDragging = false
+    local transformDragging = false
+    local dragAxis = 1
+    local lastCursorX = nil
+    local lastCursorY = nil
 
     local currentFrame = 1
     local maxFrame = 180
@@ -267,12 +279,12 @@ else
     local playbackFrame = 1
     local nextPlaybackTime = 0
 
-    -- poseAngles[bone] = { pitch, yaw, roll }
-    -- posePositions[bone] = { x, y, z }
     local poseAngles = {}
     local posePositions = {}
+    local poseScales = {}
     local keyframes = {}
 
+    local viewportReady = false
     local uiButtons = {}
     local currentLayout = nil
 
