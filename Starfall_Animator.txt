@@ -240,6 +240,9 @@ else
                 "input",
                 "input.enablecursor",
                 "render.hud",
+                "render.renderscene",
+                "render.renderView",
+                "entities.setRenderProperty",
                 "file.write"
             },
             "Aether Animator needs keyboard/mouse input, HUD rendering and file export permissions.",
