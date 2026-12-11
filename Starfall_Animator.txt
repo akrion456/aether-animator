@@ -379,10 +379,16 @@ else
                     safeNumber(values[5]),
                     safeNumber(values[6])
                 )
+                local scale = Vector(
+                    safeNumber(values[7] or 1),
+                    safeNumber(values[8] or 1),
+                    safeNumber(values[9] or 1)
+                )
 
                 local ok = pcall(function()
                     entity:manipulateBoneAngles(bone, angle)
                     entity:manipulateBonePosition(bone, position)
+                    entity:manipulateBoneScale(bone, scale)
                 end)
 
                 if not ok then
