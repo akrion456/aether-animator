@@ -1,0 +1,1210 @@
+--@shared
+
+if SERVER then
+    pcall(function()
+        enableHud(owner(), true)
+    end)
+
+    hook.add("Removed", "vfx_server_cleanup", function()
+        pcall(function()
+            enableHud(owner(), false)
+        end)
+    end)
+else
+    local RT_NAME = "VFXEditor_Viewport"
+    local RT_WIDTH = 1024
+    local RT_HEIGHT = 768
+    local VIEW_FOV = 70
+
+    local C_BG = Color(13, 16, 22, 248)
+    local C_HEADER = Color(20, 25, 34, 255)
+    local C_PANEL = Color(25, 31, 42, 250)
+    local C_PANEL_ALT = Color(33, 41, 54, 255)
+    local C_BORDER = Color(59, 70, 88, 255)
+    local C_TEXT = Color(231, 237, 247, 255)
+    local C_MUTED = Color(139, 153, 174, 255)
+    local C_ACCENT = Color(92, 151, 255, 255)
+    local C_GREEN = Color(90, 211, 151, 255)
+    local C_RED = Color(235, 96, 96, 255)
+    local C_ORANGE = Color(255, 177, 82, 255)
+
+    local fontTitle = render.createFont("Roboto", 23, 700, true)
+    local fontBody = render.createFont("Roboto", 16, 600, true)
+    local fontSmall = render.createFont("Roboto", 13, 500, true)
+    local fontTiny = render.createFont("Roboto", 11, 500, true)
+
+    local spriteChoices = {
+        { label = "Glow 02", path = "sprites/light_glow02_add" },
+        { label = "Glow 04", path = "sprites/glow04_noz" },
+        { label = "Smoke", path = "particle/particle_smokegrenade" },
+        { label = "Flare", path = "effects/yellowflare" },
+        { label = "Blue Flare", path = "effects/blueflare1" }
+    }
+    local spriteMaterials = {}
+
+    local objects = {}
+    local nextObjectID = 1
+    local selectedIndex = nil
+    local workspaceExpanded = true
+    local addMenuOpen = false
+    local editorOpen = true
+    local viewportReady = false
+    local permissionRequestReady = false
+    local permissionRequestSent = false
+    local cursorEnabled = false
+    local lastPermissionPoll = 0
+
+    local statusText = "Ready. Add a Particle Emitter from Workspace."
+    local uiButtons = {}
+    local currentLayout = nil
+
+    local toolMode = 2
+    local transformDragging = false
+    local dragAxis = 1
+    local cameraLooking = false
+    local lastCursorX = nil
+    local lastCursorY = nil
+
+    local anchor = chip():getPos()
+    pcall(function()
+        local result = trace.line(
+            anchor + Vector(0, 0, 512),
+            anchor - Vector(0, 0, 4096),
+            chip()
+        )
+        if result and result.Hit and result.HitPos then
+            anchor = result.HitPos
+        end
+    end)
+
+    local cameraPitch = 18
+    local cameraYaw = 45
+    local cameraAngles = Angle(cameraPitch, cameraYaw, 0)
+    local cameraPosition = anchor - cameraAngles:getForward() * 260 + Vector(0, 0, 28)
+    local flySpeed = 360
+    local lastThinkTime = timer.realtime()
+
+    local function setStatus(message)
+        statusText = tostring(message)
+    end
+
+    local function clamp(value, low, high)
+        return math.max(low, math.min(high, value))
+    end
+
+    local function roundOne(value)
+        return math.floor(value * 10 + 0.5) / 10
+    end
+
+    local function getSelected()
+        if selectedIndex and objects[selectedIndex] then
+            return objects[selectedIndex]
+        end
+        return nil
+    end
+
+    local function axisVector(axis)
+        if axis == 1 then return Vector(1, 0, 0) end
+        if axis == 2 then return Vector(0, 1, 0) end
+        return Vector(0, 0, 1)
+    end
+
+    local function getSpriteMaterial(index)
+        index = clamp(index or 1, 1, #spriteChoices)
+        if spriteMaterials[index] then return spriteMaterials[index] end
+
+        local ok, mat = pcall(function()
+            return material.load(spriteChoices[index].path)
+        end)
+
+        if ok and mat then
+            spriteMaterials[index] = mat
+            return mat
+        end
+
+        if index ~= 1 then
+            local fallbackOK, fallback = pcall(function()
+                return material.load(spriteChoices[1].path)
+            end)
+            if fallbackOK and fallback then
+                spriteMaterials[1] = fallback
+                return fallback
+            end
+        end
+
+        return nil
+    end
+
+    local function updateEmitterPosition(object)
+        if not object or not object.emitter then return end
+        pcall(function()
+            if object.emitter:isValid() then
+                object.emitter:setPos(object.position)
+            end
+        end)
+    end
+
+    local function setEmitterDrawMode()
+        for _, object in ipairs(objects) do
+            if object.emitter then
+                pcall(function()
+                    if object.emitter:isValid() then
+                        object.emitter:setNoDraw(editorOpen)
+                    end
+                end)
+            end
+        end
+    end
+
+    local function setEditorOpen(state)
+        editorOpen = state and true or false
+        addMenuOpen = false
+        transformDragging = false
+        cameraLooking = false
+        lastCursorX = nil
+        lastCursorY = nil
+
+        if editorOpen then
+            cursorEnabled = false
+            setEmitterDrawMode()
+            setStatus("Editor focused. WASD / Space / Ctrl fly; hold RMB to look.")
+        else
+            pcall(function() input.enableCursor(false) end)
+            pcall(function() input.lockControls(false) end)
+            cursorEnabled = false
+            setEmitterDrawMode()
+            setStatus("Editor closed. Press G to reopen.")
+        end
+    end
+
+    local function makeEmitter()
+        if #objects >= 8 then
+            setStatus("StarfallEx allows up to 8 active Particle Emitters per player.")
+            return
+        end
+
+        local position = anchor + Vector(0, 0, 18)
+        local ok, emitter = pcall(function()
+            return particle.create(position, true)
+        end)
+
+        if not ok or not emitter then
+            setStatus("Could not create ParticleEmitter. Check particle.create permission or emitter limit.")
+            return
+        end
+
+        local object = {
+            id = nextObjectID,
+            name = "Particle Emitter",
+            position = position,
+            lifetime = 2.0,
+            rate = 14,
+            size = 8,
+            sprite = 1,
+            color = Color(110, 175, 255, 255),
+            enabled = true,
+            accumulator = 0,
+            emitter = emitter
+        }
+
+        nextObjectID = nextObjectID + 1
+        objects[#objects + 1] = object
+        selectedIndex = #objects
+
+        pcall(function()
+            emitter:setPos(position)
+            emitter:setNoDraw(editorOpen)
+        end)
+
+        addMenuOpen = false
+        setStatus("Particle Emitter created in Workspace.")
+    end
+
+    local function removeSelected()
+        local object = getSelected()
+        if not object then return end
+
+        if object.emitter then
+            pcall(function()
+                if object.emitter:isValid() then
+                    object.emitter:destroy()
+                end
+            end)
+        end
+
+        table.remove(objects, selectedIndex)
+        if #objects == 0 then
+            selectedIndex = nil
+        else
+            selectedIndex = clamp(selectedIndex, 1, #objects)
+        end
+
+        setStatus("Selected Particle Emitter removed.")
+    end
+
+    local function spawnParticle(object)
+        if not object or not object.enabled or not object.emitter then return end
+
+        local materialObject = getSpriteMaterial(object.sprite)
+        if not materialObject then
+            setStatus("Could not load sprite material: " .. spriteChoices[object.sprite].path)
+            object.enabled = false
+            return
+        end
+
+        local ok = pcall(function()
+            if not object.emitter:isValid() then return end
+            if object.emitter:getParticlesLeft() <= 0 then return end
+
+            local jitter = Vector(
+                math.random(-8, 8),
+                math.random(-8, 8),
+                math.random(-5, 5)
+            )
+            local particleObject = object.emitter:add(
+                materialObject,
+                object.position + jitter,
+                object.size,
+                math.max(0.1, object.size * 0.12),
+                0,
+                0,
+                255,
+                0,
+                object.lifetime
+            )
+
+            particleObject:setColor(object.color)
+            particleObject:setVelocity(Vector(
+                math.random(-24, 24),
+                math.random(-24, 24),
+                math.random(24, 72)
+            ))
+            particleObject:setGravity(Vector(0, 0, -18))
+            particleObject:setAirResistance(4)
+        end)
+
+        if not ok then
+            object.accumulator = 0
+        end
+    end
+
+    local function updateParticles(deltaTime)
+        for _, object in ipairs(objects) do
+            updateEmitterPosition(object)
+
+            if object.enabled then
+                local interval = 1 / clamp(object.rate, 1, 80)
+                object.accumulator = object.accumulator + deltaTime
+
+                local emitted = 0
+                while object.accumulator >= interval and emitted < 4 do
+                    object.accumulator = object.accumulator - interval
+                    spawnParticle(object)
+                    emitted = emitted + 1
+                end
+            else
+                object.accumulator = 0
+            end
+        end
+    end
+
+    local function getLayout(screenWidth, screenHeight)
+        local sideWidth = math.min(292, math.max(238, math.floor(screenWidth * 0.23)))
+        local sideX = 14
+        local topY = 62
+        local explorerHeight = 186
+        local propertiesY = topY + explorerHeight + 12
+        local propertiesHeight = screenHeight - propertiesY - 14
+        local viewX = sideX + sideWidth + 12
+        local viewY = topY
+        local viewWidth = screenWidth - viewX - 14
+        local viewHeight = screenHeight - viewY - 14
+
+        return {
+            sideX = sideX,
+            sideWidth = sideWidth,
+            explorerX = sideX,
+            explorerY = topY,
+            explorerHeight = explorerHeight,
+            propertiesX = sideX,
+            propertiesY = propertiesY,
+            propertiesHeight = propertiesHeight,
+            viewX = viewX,
+            viewY = viewY,
+            viewWidth = viewWidth,
+            viewHeight = viewHeight,
+            contentX = viewX + 1,
+            contentY = viewY + 1,
+            contentWidth = viewWidth - 2,
+            contentHeight = viewHeight - 2
+        }
+    end
+
+    local function drawRect(x, y, width, height, color)
+        render.setColor(color)
+        render.drawRect(x, y, width, height)
+    end
+
+    local function drawText(x, y, value, color, font)
+        render.setColor(color)
+        render.setFont(font or fontSmall)
+        render.drawSimpleText(x, y, tostring(value))
+    end
+
+    local function addButton(id, x, y, width, height, label, active, muted)
+        uiButtons[#uiButtons + 1] = {
+            id = id,
+            x = x,
+            y = y,
+            width = width,
+            height = height
+        }
+
+        local fill = active and C_ACCENT or C_PANEL_ALT
+        if muted then fill = C_PANEL end
+
+        drawRect(x, y, width, height, fill)
+        drawRect(x, y + height - 1, width, 1, C_BORDER)
+        drawText(x + 7, y + math.max(3, math.floor((height - 13) * 0.5)),
+            label, C_TEXT, fontSmall)
+    end
+
+    local function drawValueControl(label, value, idBase, x, y, width, stepLabel)
+        drawText(x, y + 5, label .. "  " .. tostring(value), C_TEXT, fontSmall)
+        local buttonWidth = 28
+        addButton(idBase .. "_minus", x + width - buttonWidth * 2 - 5, y,
+            buttonWidth, 25, "-", false)
+        addButton(idBase .. "_plus", x + width - buttonWidth, y,
+            buttonWidth, 25, "+", true)
+    end
+
+    local function addAxisControl(axis, x, y, width, object)
+        local names = { "X", "Y", "Z" }
+        local value = object.position[axis]
+        drawText(x, y + 4, names[axis] .. " " .. string.format("%.1f", value),
+            C_TEXT, fontSmall)
+        addButton("pos" .. axis .. "_minus", x + width - 58, y, 25, 24, "-", false)
+        addButton("pos" .. axis .. "_plus", x + width - 29, y, 25, 24, "+", true)
+    end
+
+    local function drawProperties(layout)
+        local x = layout.propertiesX
+        local y = layout.propertiesY
+        local width = layout.sideWidth
+        local height = layout.propertiesHeight
+
+        drawRect(x, y, width, height, C_PANEL)
+        drawText(x + 12, y + 10, "PROPERTIES", C_TEXT, fontBody)
+        drawRect(x + 9, y + 35, width - 18, 1, C_BORDER)
+
+        local object = getSelected()
+        if not object then
+            drawText(x + 12, y + 54, "Nothing selected", C_MUTED, fontSmall)
+            drawText(x + 12, y + 77, "Select an emitter in Explorer", C_MUTED, fontSmall)
+            drawText(x + 12, y + 96, "or create one with the + button.", C_MUTED, fontSmall)
+            return
+        end
+
+        drawText(x + 12, y + 44, object.name .. "  #" .. object.id, C_ACCENT, fontSmall)
+
+        local colGap = 5
+        local colWidth = math.floor((width - 30 - colGap * 2) / 3)
+        local positionY = y + 72
+        drawText(x + 12, positionY - 1, "POSITION", C_MUTED, fontTiny)
+
+        for axis = 1, 3 do
+            local axisX = x + 10 + (axis - 1) * (colWidth + colGap)
+            addAxisControl(axis, axisX, positionY + 17, colWidth, object)
+        end
+
+        local lifeY = positionY + 52
+        drawValueControl("LIFETIME", string.format("%.1f s", object.lifetime),
+            "life", x + 12, lifeY, width - 24)
+        local rateY = lifeY + 33
+        drawValueControl("RATE", tostring(object.rate) .. " /s",
+            "rate", x + 12, rateY, width - 24)
+        local sizeY = rateY + 33
+        drawValueControl("SIZE", tostring(object.size),
+            "size", x + 12, sizeY, width - 24)
+
+        local spriteY = sizeY + 34
+        drawText(x + 12, spriteY + 5, "SPRITE", C_MUTED, fontSmall)
+        addButton("sprite_prev", x + width - 116, spriteY, 27, 25, "<", false)
+        drawText(x + width - 82, spriteY + 6,
+            spriteChoices[object.sprite].label, C_TEXT, fontTiny)
+        addButton("sprite_next", x + width - 31, spriteY, 27, 25, ">", false)
+
+        local colorY = spriteY + 34
+        drawText(x + 12, colorY + 2, "COLOR", C_MUTED, fontSmall)
+        local channels = {
+            { "R", object.color.r, "red" },
+            { "G", object.color.g, "green" },
+            { "B", object.color.b, "blue" }
+        }
+        local channelWidth = math.floor((width - 30) / 3)
+        for index = 1, 3 do
+            local channelX = x + 10 + (index - 1) * (channelWidth + 5)
+            drawText(channelX, colorY + 22,
+                channels[index][1] .. " " .. tostring(channels[index][2]),
+                C_TEXT, fontTiny)
+            addButton("color" .. channels[index][3] .. "_minus",
+                channelX, colorY + 39, 24, 22, "-", false)
+            addButton("color" .. channels[index][3] .. "_plus",
+                channelX + 29, colorY + 39, 24, 22, "+", true)
+        end
+
+        local actionsY = colorY + 67
+        addButton("toggle", x + 10, actionsY, math.floor((width - 25) * 0.5), 27,
+            object.enabled and "PAUSE EMISSION" or "RESUME EMISSION",
+            object.enabled, false)
+        addButton("delete", x + math.floor(width * 0.53), actionsY,
+            math.floor(width * 0.45) - 7, 27, "DELETE", false, true)
+
+        local swatchX = x + 12
+        local swatchY = actionsY + 36
+        drawText(swatchX, swatchY + 2, "PREVIEW COLOR", C_MUTED, fontTiny)
+        drawRect(x + 116, swatchY, 44, 16,
+            Color(object.color.r, object.color.g, object.color.b, 255))
+    end
+
+    local function drawExplorer(layout)
+        local x = layout.explorerX
+        local y = layout.explorerY
+        local width = layout.sideWidth
+
+        drawRect(x, y, width, layout.explorerHeight, C_PANEL)
+        drawText(x + 12, y + 10, "EXPLORER", C_TEXT, fontBody)
+        drawRect(x + 9, y + 35, width - 18, 1, C_BORDER)
+
+        local workspaceY = y + 43
+        drawRect(x + 7, workspaceY, width - 14, 28, C_PANEL_ALT)
+        drawText(x + 17, workspaceY + 7,
+            (workspaceExpanded and "v  " or ">  ") .. "Workspace",
+            C_TEXT, fontSmall)
+
+        addButton("workspace_expand", x + width - 72, workspaceY + 2,
+            25, 23, workspaceExpanded and "v" or ">", false)
+        addButton("workspace_plus", x + width - 39, workspaceY + 2,
+            27, 23, "+", true)
+
+        if workspaceExpanded then
+            local listY = workspaceY + 33
+            if #objects == 0 then
+                drawText(x + 23, listY + 6, "(empty)", C_MUTED, fontTiny)
+            end
+
+            for index, object in ipairs(objects) do
+                local rowY = listY + (index - 1) * 25
+                if rowY + 23 < y + layout.explorerHeight - 5 then
+                    drawRect(x + 13, rowY, width - 26, 23,
+                        selectedIndex == index and C_ACCENT or C_PANEL)
+                    drawText(x + 24, rowY + 5,
+                        "  Particle Emitter  #" .. object.id,
+                        C_TEXT, fontTiny)
+                    uiButtons[#uiButtons + 1] = {
+                        id = "select:" .. index,
+                        x = x + 13,
+                        y = rowY,
+                        width = width - 26,
+                        height = 23
+                    }
+                end
+            end
+        end
+
+        if addMenuOpen then
+            local popupX = x + 49
+            local popupY = workspaceY + 29
+            drawRect(popupX, popupY, width - 60, 53, C_BG)
+            drawRect(popupX, popupY, width - 60, 1, C_BORDER)
+            addButton("add_particle", popupX + 5, popupY + 6,
+                width - 70, 40, "Particle Emitter", true)
+        end
+    end
+
+    local function drawViewport(layout)
+        local x = layout.viewX
+        local y = layout.viewY
+        local width = layout.viewWidth
+        local height = layout.viewHeight
+
+        drawRect(x, y, width, height, C_PANEL)
+        drawRect(x + 1, y + 1, width - 2, height - 2, Color(11, 14, 20, 255))
+
+        if viewportReady then
+            render.setColor(Color(255, 255, 255, 255))
+            render.setRenderTargetTexture(RT_NAME)
+            render.drawTexturedRectUV(
+                x + 1, y + 1, width - 2, height - 2,
+                0, 0, 1, RT_HEIGHT / 1024
+            )
+            render.setRenderTargetTexture(nil)
+        end
+
+        drawRect(x + 10, y + 10, 170, 25, Color(12, 16, 23, 220))
+        drawText(x + 18, y + 16, "3D VIEWPORT", C_TEXT, fontSmall)
+
+        drawRect(x + width - 172, y + 10, 160, 25, Color(12, 16, 23, 220))
+        drawText(x + width - 164, y + 16,
+            toolMode == 2 and "MOVE GIZMO" or "SELECT MODE",
+            toolMode == 2 and C_GREEN or C_MUTED, fontSmall)
+
+        drawRect(x + 10, y + height - 33, 520, 23, Color(12, 16, 23, 220))
+        drawText(x + 17, y + height - 27,
+            "WASD MOVE  |  SPACE UP  |  CTRL DOWN  |  RMB LOOK  |  LMB SELECT / DRAG",
+            C_MUTED, fontTiny)
+
+        drawRect(x + 10, y + height - 61, math.min(width - 20, 560), 22,
+            Color(12, 16, 23, 205))
+        drawText(x + 17, y + height - 55, statusText, C_TEXT, fontTiny)
+    end
+
+    local function drawEditor()
+        if not editorOpen then return end
+
+        local screenWidth, screenHeight = render.getResolution()
+        local layout = getLayout(screenWidth, screenHeight)
+        currentLayout = layout
+        uiButtons = {}
+
+        drawRect(0, 0, screenWidth, screenHeight, C_BG)
+        drawRect(0, 0, screenWidth, 49, C_HEADER)
+        drawRect(0, 48, screenWidth, 1, C_BORDER)
+        drawText(17, 12, "VFX EDITOR", C_TEXT, fontTitle)
+        drawText(150, 17,
+            "WORKSPACE  /  PARTICLE SYSTEM  /  3D SCENE",
+            C_MUTED, fontSmall)
+
+        addButton("close", screenWidth - 80, 8, 64, 32, "CLOSE", false)
+
+        drawExplorer(layout)
+        drawProperties(layout)
+        drawViewport(layout)
+    end
+
+    local function projectToViewport(worldPosition)
+        local relative = worldPosition - cameraPosition
+        local forward = cameraAngles:getForward()
+        local right = cameraAngles:getRight()
+        local up = cameraAngles:getUp()
+
+        local depth = relative:dot(forward)
+        if depth <= 1 then return nil end
+
+        local focal = (RT_HEIGHT * 0.5) / math.tan(math.rad(VIEW_FOV * 0.5))
+        local screenX = RT_WIDTH * 0.5 + relative:dot(right) * focal / depth
+        local screenY = RT_HEIGHT * 0.5 - relative:dot(up) * focal / depth
+        return screenX, screenY
+    end
+
+    local function segmentDistance(px, py, x1, y1, x2, y2)
+        local dx = x2 - x1
+        local dy = y2 - y1
+        local lengthSquared = dx * dx + dy * dy
+
+        if lengthSquared < 0.001 then
+            local ex = px - x1
+            local ey = py - y1
+            return math.sqrt(ex * ex + ey * ey)
+        end
+
+        local fraction = clamp(
+            ((px - x1) * dx + (py - y1) * dy) / lengthSquared,
+            0, 1
+        )
+        local closestX = x1 + dx * fraction
+        local closestY = y1 + dy * fraction
+        local ex = px - closestX
+        local ey = py - closestY
+        return math.sqrt(ex * ex + ey * ey)
+    end
+
+    local function findGizmoAxis(viewX, viewY, object)
+        if not object then return nil end
+
+        local centerX, centerY = projectToViewport(object.position)
+        if not centerX then return nil end
+
+        local bestAxis = nil
+        local bestDistance = 18
+
+        for axis = 1, 3 do
+            local endX, endY = projectToViewport(
+                object.position + axisVector(axis) * 56
+            )
+            if endX and endY then
+                local distance = segmentDistance(
+                    viewX, viewY, centerX, centerY, endX, endY
+                )
+                if distance < bestDistance then
+                    bestDistance = distance
+                    bestAxis = axis
+                end
+            end
+        end
+
+        return bestAxis
+    end
+
+    local function findObjectAt(viewX, viewY)
+        local bestIndex = nil
+        local bestDistance = 27
+
+        for index, object in ipairs(objects) do
+            local px, py = projectToViewport(object.position)
+            if px and py then
+                local dx = viewX - px
+                local dy = viewY - py
+                local distance = math.sqrt(dx * dx + dy * dy)
+                if distance < bestDistance then
+                    bestDistance = distance
+                    bestIndex = index
+                end
+            end
+        end
+
+        return bestIndex
+    end
+
+    local function insideViewport(mouseX, mouseY)
+        if not currentLayout then return false end
+        local l = currentLayout
+        return mouseX >= l.viewX and mouseX <= l.viewX + l.viewWidth
+            and mouseY >= l.viewY and mouseY <= l.viewY + l.viewHeight
+    end
+
+    local function moveSelectedAxis(deltaX, deltaY)
+        local object = getSelected()
+        if not object or not currentLayout then return end
+
+        local startX, startY = projectToViewport(object.position)
+        local endX, endY = projectToViewport(
+            object.position + axisVector(dragAxis) * 56
+        )
+        if not startX or not endX then return end
+
+        local axisX = endX - startX
+        local axisY = endY - startY
+        local axisLength = math.sqrt(axisX * axisX + axisY * axisY)
+        if axisLength < 2 then return end
+
+        local viewDeltaX = deltaX * RT_WIDTH / currentLayout.viewWidth
+        local viewDeltaY = deltaY * RT_HEIGHT / currentLayout.viewHeight
+        local projectedPixels = (viewDeltaX * axisX + viewDeltaY * axisY) / axisLength
+        local worldDelta = projectedPixels / axisLength * 56
+
+        object.position = object.position + axisVector(dragAxis) * worldDelta
+        updateEmitterPosition(object)
+    end
+
+    local function changePosition(axis, amount)
+        local object = getSelected()
+        if not object then return end
+        object.position = object.position + axisVector(axis) * amount
+        updateEmitterPosition(object)
+    end
+
+    local function changeColor(channel, amount)
+        local object = getSelected()
+        if not object then return end
+
+        local red = object.color.r
+        local green = object.color.g
+        local blue = object.color.b
+
+        if channel == "red" then red = clamp(red + amount, 0, 255) end
+        if channel == "green" then green = clamp(green + amount, 0, 255) end
+        if channel == "blue" then blue = clamp(blue + amount, 0, 255) end
+
+        object.color = Color(red, green, blue, 255)
+    end
+
+    local function handleButton(id)
+        if id == "close" then
+            setEditorOpen(false)
+            return
+        end
+
+        if id == "workspace_expand" then
+            workspaceExpanded = not workspaceExpanded
+            return
+        end
+
+        if id == "workspace_plus" then
+            addMenuOpen = not addMenuOpen
+            return
+        end
+
+        if id == "add_particle" then
+            makeEmitter()
+            return
+        end
+
+        if id == "mode_select" then
+            toolMode = 1
+            transformDragging = false
+            return
+        end
+
+        if id == "mode_move" then
+            toolMode = 2
+            transformDragging = false
+            return
+        end
+
+        if id == "toggle" then
+            local object = getSelected()
+            if object then
+                object.enabled = not object.enabled
+                setStatus(object.enabled and "Particle emission resumed." or "Particle emission paused.")
+            end
+            return
+        end
+
+        if id == "delete" then
+            removeSelected()
+            return
+        end
+
+        if id == "sprite_prev" or id == "sprite_next" then
+            local object = getSelected()
+            if object then
+                local direction = id == "sprite_next" and 1 or -1
+                object.sprite = object.sprite + direction
+                if object.sprite < 1 then object.sprite = #spriteChoices end
+                if object.sprite > #spriteChoices then object.sprite = 1 end
+                setStatus("Sprite: " .. spriteChoices[object.sprite].label)
+            end
+            return
+        end
+
+        local object = getSelected()
+        if not object then return end
+
+        if id == "life_minus" then object.lifetime = roundOne(clamp(object.lifetime - 0.1, 0.1, 60)) return end
+        if id == "life_plus" then object.lifetime = roundOne(clamp(object.lifetime + 0.1, 0.1, 60)) return end
+        if id == "rate_minus" then object.rate = clamp(object.rate - 1, 1, 80) return end
+        if id == "rate_plus" then object.rate = clamp(object.rate + 1, 1, 80) return end
+        if id == "size_minus" then object.size = clamp(object.size - 1, 1, 64) return end
+        if id == "size_plus" then object.size = clamp(object.size + 1, 1, 64) return end
+
+        local positionActions = {
+            pos1_minus = { 1, -1 }, pos1_plus = { 1, 1 },
+            pos2_minus = { 2, -1 }, pos2_plus = { 2, 1 },
+            pos3_minus = { 3, -1 }, pos3_plus = { 3, 1 }
+        }
+        if positionActions[id] then
+            changePosition(positionActions[id][1], positionActions[id][2])
+            return
+        end
+
+        local colorActions = {
+            colorred_minus = { "red", -15 }, colorred_plus = { "red", 15 },
+            colorgreen_minus = { "green", -15 }, colorgreen_plus = { "green", 15 },
+            colorblue_minus = { "blue", -15 }, colorblue_plus = { "blue", 15 }
+        }
+        if colorActions[id] then
+            changeColor(colorActions[id][1], colorActions[id][2])
+        end
+    end
+
+    local function clickAt(mouseX, mouseY)
+        for _, button in ipairs(uiButtons) do
+            if mouseX >= button.x and mouseX <= button.x + button.width
+                and mouseY >= button.y and mouseY <= button.y + button.height
+            then
+                handleButton(button.id)
+                return
+            end
+        end
+
+        if insideViewport(mouseX, mouseY) then
+            local localX = (mouseX - currentLayout.viewX)
+                / currentLayout.viewWidth * RT_WIDTH
+            local localY = (mouseY - currentLayout.viewY)
+                / currentLayout.viewHeight * RT_HEIGHT
+
+            local object = getSelected()
+            if toolMode == 2 and object then
+                local axis = findGizmoAxis(localX, localY, object)
+                if axis then
+                    dragAxis = axis
+                    transformDragging = true
+                    lastCursorX = mouseX
+                    lastCursorY = mouseY
+                    setStatus(({ "X", "Y", "Z" })[axis] .. " axis selected. Drag to move.")
+                    return
+                end
+            end
+
+            local hitIndex = findObjectAt(localX, localY)
+            if hitIndex then
+                selectedIndex = hitIndex
+                transformDragging = false
+                setStatus("Selected Particle Emitter #" .. objects[hitIndex].id .. ".")
+            else
+                selectedIndex = nil
+                transformDragging = false
+                setStatus("Nothing selected.")
+            end
+            return
+        end
+
+        addMenuOpen = false
+    end
+
+    local function drawWorldGrid()
+        local gridX = math.floor(cameraPosition[1] / 16) * 16
+        local gridY = math.floor(cameraPosition[2] / 16) * 16
+        local gridZ = anchor[3] + 0.25
+        local extent = 320
+
+        render.setColor(Color(228, 236, 250, 42))
+        for index = -18, 18 do
+            local offset = index * 16
+            render.draw3DLine(
+                Vector(gridX - extent, gridY + offset, gridZ),
+                Vector(gridX + extent, gridY + offset, gridZ),
+                true
+            )
+            render.draw3DLine(
+                Vector(gridX + offset, gridY - extent, gridZ),
+                Vector(gridX + offset, gridY + extent, gridZ),
+                true
+            )
+        end
+
+        render.setColor(Color(245, 90, 90, 220))
+        render.draw3DLine(
+            Vector(gridX - 90, gridY, gridZ + 0.2),
+            Vector(gridX + 90, gridY, gridZ + 0.2),
+            true
+        )
+        render.setColor(Color(90, 225, 145, 220))
+        render.draw3DLine(
+            Vector(gridX, gridY - 90, gridZ + 0.2),
+            Vector(gridX, gridY + 90, gridZ + 0.2),
+            true
+        )
+        render.setColor(Color(100, 160, 255, 220))
+        render.draw3DLine(
+            Vector(gridX, gridY, gridZ),
+            Vector(gridX, gridY, gridZ + 90),
+            true
+        )
+    end
+
+    local function drawEmitterMarkers()
+        for index, object in ipairs(objects) do
+            if selectedIndex == index then
+                render.setColor(Color(255, 255, 255, 255))
+                render.draw3DSphere(object.position, 6, 10, 10)
+            else
+                render.setColor(Color(110, 175, 255, 220))
+                render.draw3DSphere(object.position, 4, 8, 8)
+            end
+        end
+
+        local object = getSelected()
+        if not object or toolMode ~= 2 then return end
+
+        local colors = {
+            Color(255, 82, 82, 255),
+            Color(85, 235, 135, 255),
+            Color(90, 155, 255, 255)
+        }
+
+        for axis = 1, 3 do
+            local endpoint = object.position + axisVector(axis) * 56
+            render.setColor(colors[axis])
+            render.draw3DLine(object.position, endpoint, false)
+            render.draw3DSphere(endpoint, 3.8, 8, 8)
+        end
+
+        render.setColor(Color(255, 255, 255, 245))
+        render.draw3DSphere(object.position, 3.2, 8, 8)
+    end
+
+    pcall(function()
+        render.createRenderTarget(RT_NAME)
+        viewportReady = true
+    end)
+
+    hook.add("renderscene", "vfx_viewport_scene", function()
+        if not editorOpen or not viewportReady then return end
+        if render.renderViewsLeft() <= 0 then return end
+
+        cameraAngles = Angle(cameraPitch, cameraYaw, 0)
+
+        local ok, err = pcall(function()
+            render.selectRenderTarget(RT_NAME)
+            render.clear(Color(15, 19, 27, 255), true, true)
+
+            render.renderView({
+                origin = cameraPosition,
+                angles = cameraAngles,
+                fov = VIEW_FOV,
+                aspect = RT_WIDTH / RT_HEIGHT,
+                x = 0,
+                y = 0,
+                w = RT_WIDTH,
+                h = RT_HEIGHT,
+                znear = 2,
+                zfar = 16000,
+                drawviewer = false,
+                drawviewmodel = false
+            })
+
+            render.pushViewMatrix({
+                type = "3D",
+                origin = cameraPosition,
+                angles = cameraAngles,
+                fov = VIEW_FOV,
+                aspect = RT_WIDTH / RT_HEIGHT,
+                x = 0,
+                y = 0,
+                w = RT_WIDTH,
+                h = RT_HEIGHT,
+                znear = 2,
+                zfar = 16000
+            })
+
+            drawWorldGrid()
+            drawEmitterMarkers()
+
+            for _, object in ipairs(objects) do
+                if object.emitter then
+                    pcall(function()
+                        if object.emitter:isValid() then
+                            object.emitter:draw()
+                        end
+                    end)
+                end
+            end
+
+            render.popViewMatrix()
+            render.selectRenderTarget(nil)
+        end)
+
+        if not ok then
+            pcall(function()
+                render.selectRenderTarget(nil)
+            end)
+            setStatus("Viewport error: " .. tostring(err))
+        end
+    end)
+
+    hook.add("drawhud", "vfx_draw_hud", function()
+        drawEditor()
+    end)
+
+    hook.add("inputpressed", "vfx_input", function(button)
+        if button == KEY.G then
+            setEditorOpen(not editorOpen)
+            return
+        end
+
+        if not editorOpen then return end
+
+        if button == KEY.ESC then
+            setEditorOpen(false)
+            return
+        end
+
+        local ok, mouseX, mouseY = pcall(function()
+            return input.getCursorPos()
+        end)
+        if not ok or not mouseX or not mouseY then return end
+
+        if button == MOUSE.RIGHT then
+            if insideViewport(mouseX, mouseY) then
+                cameraLooking = true
+                lastCursorX = mouseX
+                lastCursorY = mouseY
+            end
+            return
+        end
+
+        if button == MOUSE.LEFT then
+            clickAt(mouseX, mouseY)
+        end
+    end)
+
+    hook.add("inputreleased", "vfx_input_release", function(button)
+        if button == MOUSE.RIGHT then
+            cameraLooking = false
+            lastCursorX = nil
+            lastCursorY = nil
+        elseif button == MOUSE.LEFT then
+            transformDragging = false
+            lastCursorX = nil
+            lastCursorY = nil
+        end
+    end)
+
+    hook.add("inputbindpressed", "vfx_block_game_binds", function()
+        if editorOpen then
+            return true
+        end
+    end)
+
+    hook.add("think", "vfx_runtime", function()
+        local now = timer.realtime()
+        local deltaTime = clamp(now - lastThinkTime, 0, 0.05)
+        lastThinkTime = now
+
+        if editorOpen then
+            if not cursorEnabled then
+                local ok = pcall(function()
+                    input.enableCursor(true)
+                end)
+                if ok then cursorEnabled = true end
+            end
+
+            local canLock = false
+            pcall(function()
+                canLock = input.canLockControls()
+            end)
+            if canLock then
+                pcall(function()
+                    input.lockControls(true)
+                end)
+            end
+
+            local move = Vector(0, 0, 0)
+            local forward = cameraAngles:getForward()
+            local right = cameraAngles:getRight()
+
+            if input.isKeyDown(KEY.W) then move = move + forward end
+            if input.isKeyDown(KEY.S) then move = move - forward end
+            if input.isKeyDown(KEY.D) then move = move + right end
+            if input.isKeyDown(KEY.A) then move = move - right end
+            if input.isKeyDown(KEY.SPACE) then move = move + Vector(0, 0, 1) end
+            if input.isControlDown() then move = move - Vector(0, 0, 1) end
+
+            local length = math.sqrt(
+                move[1] * move[1] + move[2] * move[2] + move[3] * move[3]
+            )
+            if length > 0 then
+                local speed = flySpeed
+                if input.isShiftDown() then speed = speed * 2 end
+                cameraPosition = cameraPosition + (move / length) * speed * deltaTime
+            end
+
+            local mouseX, mouseY
+            local cursorOK = pcall(function()
+                mouseX, mouseY = input.getCursorPos()
+            end)
+
+            if cursorOK and mouseX and mouseY then
+                if lastCursorX ~= nil and lastCursorY ~= nil then
+                    local deltaX = mouseX - lastCursorX
+                    local deltaY = mouseY - lastCursorY
+
+                    if cameraLooking then
+                        cameraYaw = cameraYaw + deltaX * 0.16
+                        cameraPitch = clamp(cameraPitch + deltaY * 0.16, -89, 89)
+                        cameraAngles = Angle(cameraPitch, cameraYaw, 0)
+                    elseif transformDragging then
+                        moveSelectedAxis(deltaX, deltaY)
+                    end
+                end
+
+                if cameraLooking or transformDragging then
+                    lastCursorX = mouseX
+                    lastCursorY = mouseY
+                end
+            end
+        else
+            lastCursorX = nil
+            lastCursorY = nil
+        end
+
+        updateParticles(deltaTime)
+    end)
+
+    hook.add("mousewheeled", "vfx_wheel", function(delta)
+        if not editorOpen or not currentLayout then return end
+
+        local ok, mouseX, mouseY = pcall(function()
+            return input.getCursorPos()
+        end)
+        if not ok or not mouseX or not mouseY then return end
+
+        if insideViewport(mouseX, mouseY) then
+            flySpeed = clamp(flySpeed + delta * 40, 80, 1200)
+            setStatus("Freecam speed: " .. tostring(math.floor(flySpeed)) .. " units/s")
+        end
+    end)
+
+    local permissionNames = {
+        "input",
+        "input.enablecursor",
+        "input.lockcontrols",
+        "render.hud",
+        "render.renderscene",
+        "render.renderView",
+        "particle.create",
+        "trace"
+    }
+
+    pcall(function()
+        setupPermissionRequest(
+            permissionNames,
+            "The editor needs keyboard and mouse focus, HUD and 3D viewport rendering, world tracing, and ParticleEmitter creation.",
+            true
+        )
+        permissionRequestReady = true
+    end)
+
+    hook.add("think", "vfx_permission_request", function()
+        if not permissionRequestReady or permissionRequestSent then return end
+        if timer.realtime() - lastPermissionPoll < 0.5 then return end
+        lastPermissionPoll = timer.realtime()
+
+        local hudActive = false
+        local hudOK = pcall(function()
+            hudActive = render.isHUDActive()
+        end)
+        if not hudOK or not hudActive then return end
+
+        local satisfied = false
+        local permissionOK = pcall(function()
+            satisfied = permissionRequestSatisfied()
+        end)
+
+        if permissionOK and satisfied then
+            permissionRequestSent = true
+            return
+        end
+
+        local sent = pcall(function()
+            sendPermissionRequest()
+        end)
+        if sent then
+            permissionRequestSent = true
+            setStatus("Approve the StarfallEx permissions to use the editor.")
+        end
+    end)
+
+    hook.add("Removed", "vfx_client_cleanup", function()
+        pcall(function() input.enableCursor(false) end)
+        pcall(function() input.lockControls(false) end)
+
+        for _, object in ipairs(objects) do
+            if object.emitter then
+                pcall(function()
+                    if object.emitter:isValid() then
+                        object.emitter:destroy()
+                    end
+                end)
+            end
+        end
+
+        pcall(function()
+            render.destroyRenderTarget(RT_NAME)
+        end)
+    end)
+
+    setEditorOpen(true)
+end
