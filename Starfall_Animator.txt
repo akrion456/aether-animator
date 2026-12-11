@@ -1637,35 +1637,120 @@ else
         end
     end)
 
-    -- InputPressed is the documented StarfallEx input hook.
-    -- KEY.G is 17 in the current StarfallEx enum table.
+    -- Input focus: the cursor is captured by the editor while it is open.
+    -- The screen clicker keeps mouse movement out of the player's view control.
     hook.add("inputpressed", "AetherAnimator_Input", function(button)
         if button == KEY_G then
             editorOpen = not editorOpen
+            orbitDragging = false
+            transformDragging = false
+            lastCursorX = nil
+            lastCursorY = nil
 
             local ok = pcall(function()
                 input.enableCursor(editorOpen)
             end)
 
             if not ok and editorOpen then
-                setStatus("Grant input.enablecursor permission to use mouse controls.")
+                setStatus("Grant input.enablecursor permission to use editor controls.")
+            elseif editorOpen then
+                setStatus("Editor focused. MMB orbit, wheel zoom, 1-4 change tools.")
             end
-
             return
         end
 
         if not editorOpen then return end
 
-        if button == MOUSE_LEFT then
-            local ok, mouseX, mouseY = pcall(function()
-                return input.getCursorPos()
-            end)
+        if button == KEY_1 then setToolMode(1) return end
+        if button == KEY_2 then setToolMode(2) return end
+        if button == KEY_3 then setToolMode(3) return end
+        if button == KEY_4 then setToolMode(4) return end
 
-            if ok and mouseX and mouseY then
-                clickAt(mouseX, mouseY)
-            else
-                setStatus("Mouse input unavailable. Grant input permission.")
+        local ok, mouseX, mouseY = pcall(function()
+            return input.getCursorPos()
+        end)
+        if not ok or not mouseX or not mouseY then return end
+
+        if button == MOUSE_MIDDLE and isInsideViewport(mouseX, mouseY) then
+            orbitDragging = true
+            transformDragging = false
+            lastCursorX = mouseX
+            lastCursorY = mouseY
+            return
+        end
+
+        if button == MOUSE_LEFT then
+            clickAt(mouseX, mouseY)
+        end
+    end)
+
+    hook.add("inputreleased", "AetherAnimator_InputRelease", function(button)
+        if button == MOUSE_MIDDLE then
+            orbitDragging = false
+        elseif button == MOUSE_LEFT then
+            transformDragging = false
+        end
+    end)
+
+    -- Block movement and action binds while the editor has focus.
+    local blockedBinds = {
+        ["+forward"] = true,
+        ["+back"] = true,
+        ["+moveleft"] = true,
+        ["+moveright"] = true,
+        ["+left"] = true,
+        ["+right"] = true,
+        ["+jump"] = true,
+        ["+duck"] = true,
+        ["+speed"] = true,
+        ["+walk"] = true,
+        ["+use"] = true,
+        ["+attack"] = true,
+        ["+attack2"] = true,
+        ["+reload"] = true
+    }
+
+    hook.add("inputbindpressed", "AetherAnimator_BlockPlayerInput", function(bind)
+        if editorOpen and blockedBinds[bind] then
+            return true
+        end
+    end)
+
+    -- Poll the visible cursor. This works while the screen clicker is enabled.
+    hook.add("think", "AetherAnimator_CursorMotion", function()
+        if not editorOpen then
+            lastCursorX = nil
+            lastCursorY = nil
+            return
+        end
+
+        local ok, mouseX, mouseY = pcall(function()
+            return input.getCursorPos()
+        end)
+        if not ok or not mouseX or not mouseY then return end
+
+        if lastCursorX ~= nil and lastCursorY ~= nil then
+            local deltaX = mouseX - lastCursorX
+            local deltaY = mouseY - lastCursorY
+
+            if orbitDragging or transformDragging then
+                updateOrbitAndTransform(deltaX, deltaY)
             end
+        end
+
+        lastCursorX = mouseX
+        lastCursorY = mouseY
+    end)
+
+    hook.add("mousewheeled", "AetherAnimator_Zoom", function(delta)
+        if not editorOpen then return end
+
+        local ok, mouseX, mouseY = pcall(function()
+            return input.getCursorPos()
+        end)
+
+        if ok and mouseX and mouseY and isInsideViewport(mouseX, mouseY) then
+            cameraDistance = math.max(65, math.min(700, cameraDistance - delta * 18))
         end
     end)
 
