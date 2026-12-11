@@ -559,7 +559,7 @@ else
         local lines = {}
 
         lines[#lines + 1] = "-- Aether Animator export"
-        lines[#lines + 1] = "-- Pose data: { Angle(pitch, yaw, roll), Vector(x, y, z) }"
+        lines[#lines + 1] = "-- Pose data: { Angle(pitch, yaw, roll), Vector(x, y, z), Vector(scaleX, scaleY, scaleZ) }"
         lines[#lines + 1] = "local animation = {"
         lines[#lines + 1] = "    fps = " .. tostring(playbackFPS) .. ","
         lines[#lines + 1] = "    frames = {"
@@ -578,7 +578,10 @@ else
                         tostring(values[3]) .. "), Vector(" ..
                         tostring(values[4]) .. ", " ..
                         tostring(values[5]) .. ", " ..
-                        tostring(values[6]) .. ") },"
+                        tostring(values[6]) .. "), Vector(" ..
+                        tostring(values[7]) .. ", " ..
+                        tostring(values[8]) .. ", " ..
+                        tostring(values[9]) .. ") },"
                 end
             end
 
