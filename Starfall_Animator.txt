@@ -904,29 +904,43 @@ else
     end
 
     local function calculateLayout(screenWidth, screenHeight)
-        local width = math.floor(math.min(screenWidth - 32, 1180))
-        local height = math.floor(math.min(screenHeight - 32, 760))
-        width = math.max(640, width)
-        height = math.max(480, height)
+        local width = math.floor(math.min(screenWidth - 24, 1360))
+        local height = math.floor(math.min(screenHeight - 24, 820))
+        width = math.max(760, width)
+        height = math.max(560, height)
 
         local x = math.floor((screenWidth - width) * 0.5)
         local y = math.floor((screenHeight - height) * 0.5)
-        local leftWidth = math.floor(width * 0.29)
-        local rightX = x + leftWidth + 18
-        local rightWidth = width - leftWidth - 30
+        local leftWidth = math.floor(width * 0.22)
+        local rightWidth = math.floor(width * 0.25)
+        local leftX = x + 12
+        local panelY = y + 60
+        local centerX = leftX + leftWidth + 12
+        local rightX = x + width - rightWidth - 12
+        local timelineY = y + height - 142
+        local viewportHeight = timelineY - panelY - 12
+        local viewportWidth = rightX - centerX - 12
 
         return {
             x = x,
             y = y,
             width = width,
             height = height,
-            leftX = x + 12,
-            leftY = y + 62,
+            leftX = leftX,
+            leftY = panelY,
             leftWidth = leftWidth,
+            centerX = centerX,
+            centerY = panelY,
+            centerWidth = viewportWidth,
+            centerHeight = viewportHeight,
             rightX = rightX,
-            rightY = y + 62,
+            rightY = panelY,
             rightWidth = rightWidth,
-            bottomY = y + height - 150
+            timelineY = timelineY,
+            viewX = centerX + 1,
+            viewY = panelY + 1,
+            viewW = viewportWidth - 2,
+            viewH = viewportHeight - 2
         }
     end
 
