@@ -1330,10 +1330,68 @@ else
         drawText(x + 16, y + 47, "Press G to toggle. Spawn a preview, select a bone, then set its transform.", C_MUTED, fontSmall)
     end
 
+    local function setToolMode(mode)
+        toolMode = math.max(1, math.min(4, mode))
+        local names = { "SELECT", "MOVE", "ROTATE", "SCALE" }
+        setStatus("Tool mode: " .. names[toolMode] .. " (key " .. tostring(toolMode) .. ")")
+    end
+
+    local function isInsideViewport(mouseX, mouseY)
+        if not currentLayout then return false end
+        return mouseX >= currentLayout.viewX
+            and mouseX <= currentLayout.viewX + currentLayout.viewW
+            and mouseY >= currentLayout.viewY
+            and mouseY <= currentLayout.viewY + currentLayout.viewH
+    end
+
+    local function handleViewportClick(mouseX, mouseY)
+        if not isInsideViewport(mouseX, mouseY) then return false end
+
+        local localX = (mouseX - currentLayout.viewX) / currentLayout.viewW * VIEWPORT_RT_W
+        local localY = (mouseY - currentLayout.viewY) / currentLayout.viewH * VIEWPORT_RT_H
+
+        local axis = findGizmoAxis(localX, localY)
+        local bone = findNearestBone(localX, localY)
+
+        if toolMode == 1 then
+            if bone ~= nil then
+                selectedBone = bone
+                setStatus("Selected bone: " .. tostring(previewEntity:getBoneName(bone)))
+            else
+                setStatus("No bone under cursor. Click closer to the model.")
+            end
+            return true
+        end
+
+        if axis then
+            dragAxis = axis
+            transformDragging = true
+            setStatus(({ "X", "Y", "Z" })[axis] .. " axis selected. Drag to transform.")
+            return true
+        end
+
+        if bone ~= nil then
+            selectedBone = bone
+            dragAxis = 1
+            transformDragging = true
+            setStatus("Selected " .. tostring(previewEntity:getBoneName(bone)) .. ". Drag to edit X.")
+            return true
+        end
+
+        return true
+    end
+
     local function handleButton(id)
         if id == "close" then
             editorOpen = false
+            orbitDragging = false
+            transformDragging = false
             pcall(function() input.enableCursor(false) end)
+            return
+        end
+
+        if string.sub(id, 1, 5) == "mode:" then
+            setToolMode(tonumber(string.sub(id, 6)) or 1)
             return
         end
 
@@ -1364,6 +1422,15 @@ else
             return
         end
 
+        if id == "camera_reset" then
+            cameraYaw = 35
+            cameraPitch = 18
+            cameraDistance = 220
+            cameraPan = Vector(0, 0, 0)
+            setStatus("Viewport camera reset.")
+            return
+        end
+
         if string.sub(id, 1, 5) == "bone:" then
             selectedBone = tonumber(string.sub(id, 6)) or 0
             return
@@ -1371,9 +1438,7 @@ else
 
         if string.sub(id, 1, 6) == "frame:" then
             currentFrame = tonumber(string.sub(id, 7)) or 1
-            if keyframes[currentFrame] then
-                applyFrameAt(currentFrame)
-            end
+            if keyframes[currentFrame] then applyFrameAt(currentFrame) end
             return
         end
 
@@ -1437,13 +1502,24 @@ else
             pos3_minus = { 3, -1 }, pos3_plus = { 3, 1 }
         }
 
+        local scaleAxis = {
+            scl1_minus = { 1, -0.1 }, scl1_plus = { 1, 0.1 },
+            scl2_minus = { 2, -0.1 }, scl2_plus = { 2, 0.1 },
+            scl3_minus = { 3, -0.1 }, scl3_plus = { 3, 0.1 }
+        }
+
         if rotationAxis[id] then
-            changeSelected(rotationAxis[id][1], rotationAxis[id][2], false)
+            changeSelected(rotationAxis[id][1], rotationAxis[id][2], "rotation")
             return
         end
 
         if positionAxis[id] then
-            changeSelected(positionAxis[id][1], positionAxis[id][2], true)
+            changeSelected(positionAxis[id][1], positionAxis[id][2], "position")
+            return
+        end
+
+        if scaleAxis[id] then
+            changeSelected(scaleAxis[id][1], scaleAxis[id][2], "scale")
             return
         end
     end
@@ -1458,6 +1534,41 @@ else
                 handleButton(button.id)
                 return
             end
+        end
+
+        handleViewportClick(mouseX, mouseY)
+    end
+
+    local function updateOrbitAndTransform(deltaX, deltaY)
+        if orbitDragging then
+            local shifting = false
+            pcall(function() shifting = input.isShiftDown() end)
+
+            if shifting then
+                local _, cameraAngles = getSceneCamera()
+                cameraPan = cameraPan
+                    + cameraAngles:getRight() * (-deltaX * 0.35)
+                    + cameraAngles:getUp() * (deltaY * 0.35)
+            else
+                cameraYaw = cameraYaw + deltaX * 0.28
+                cameraPitch = math.max(-78, math.min(78, cameraPitch - deltaY * 0.28))
+            end
+
+            return
+        end
+
+        if not transformDragging or not previewEntity or not previewEntity:isValid() then return end
+        if selectedBone < 0 or selectedBone >= boneCount then return end
+
+        local amount = deltaX
+        if math.abs(amount) < 0.01 then amount = -deltaY end
+
+        if toolMode == 2 then
+            changeSelected(dragAxis, amount * 0.16, "position")
+        elseif toolMode == 3 then
+            changeSelected(dragAxis, amount * 0.65, "rotation")
+        elseif toolMode == 4 then
+            changeSelected(dragAxis, amount * 0.008, "scale")
         end
     end
 
