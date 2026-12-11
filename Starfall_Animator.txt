@@ -423,7 +423,7 @@ else
         sendPosePacket(packet)
     end
 
-    local function changeSelected(axis, amount, isPosition)
+    local function changeSelected(axis, amount, component)
         if not previewEntity or not previewEntity:isValid() then
             setStatus("Spawn a preview model first.")
             return
@@ -431,18 +431,17 @@ else
 
         if selectedBone < 0 or selectedBone >= boneCount then return end
 
-        local values
-        if isPosition then
-            values = posePositions[selectedBone]
+        local values, low, high
+        if component == "position" then
+            values, low, high = posePositions[selectedBone], -48, 48
+        elseif component == "scale" then
+            values, low, high = poseScales[selectedBone], 0.05, 3
         else
-            values = poseAngles[selectedBone]
+            values, low, high = poseAngles[selectedBone], -180, 180
         end
 
         if not values then return end
-
-        local limit = isPosition and 24 or 180
-        values[axis] = math.max(-limit, math.min(limit, values[axis] + amount))
-
+        values[axis] = math.max(low, math.min(high, values[axis] + amount))
         sendSelectedBone()
     end
 
