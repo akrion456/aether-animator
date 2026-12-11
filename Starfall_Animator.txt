@@ -1093,7 +1093,7 @@ else
 
         drawRect(centerX + 10, centerY + centerHeight - 31, 390, 22, Color(12, 15, 21, 205))
         drawText(centerX + 17, centerY + centerHeight - 26,
-            "MMB ORBIT  |  WHEEL ZOOM  |  SHIFT+MMB PAN  |  LMB SELECT / TRANSFORM",
+            "MMB ORBIT  |  WHEEL ZOOM  |  SHIFT+MMB PAN  |  LMB SELECT / DRAG GIZMO",
             C_MUTED, fontSmall)
 
         -- Inspector panel.
