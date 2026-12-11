@@ -41,9 +41,21 @@ local NET_ENTITY         = "AA_PreviewEntity"
 local NET_POSE_REQUEST   = "AA_PoseRequest"
 local NET_POSE_APPLY     = "AA_PoseApply"
 local NET_STATUS         = "AA_Status"
+local NET_SCENE_FLOOR    = "AA_SceneFloor"
 
-local KEY_G = 17       -- StarfallEx enum.lua: KEY.G = 17
-local MOUSE_LEFT = 107 -- StarfallEx enum.lua: MOUSE.LEFT = 107
+local VIEWPORT_RT = "AetherAnimator_Viewport"
+local VIEWPORT_RT_W = 1024
+local VIEWPORT_RT_H = 576
+local CAMERA_FOV = 48
+
+local KEY_G = KEY.G
+local KEY_1 = KEY["1"]
+local KEY_2 = KEY["2"]
+local KEY_3 = KEY["3"]
+local KEY_4 = KEY["4"]
+
+local MOUSE_LEFT = MOUSE.LEFT
+local MOUSE_MIDDLE = MOUSE.MIDDLE
 
 local MODEL_CHOICES = {
     { class = "npc_gman",    label = "G-Man" },
