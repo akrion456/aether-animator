@@ -354,10 +354,12 @@ else
     local function makePosePacket(bone)
         local angle = poseAngles[bone] or { 0, 0, 0 }
         local position = posePositions[bone] or { 0, 0, 0 }
+        local scale = poseScales[bone] or { 1, 1, 1 }
 
         return {
             angle[1], angle[2], angle[3],
-            position[1], position[2], position[3]
+            position[1], position[2], position[3],
+            scale[1], scale[2], scale[3]
         }
     end
 
