@@ -741,11 +741,11 @@ else
             render.setColor(colors[axis])
             local endpoint = bonePosition + axes[axis] * 34
             render.draw3DLine(bonePosition, endpoint, false)
-            render.draw3DSphere(endpoint, 2.8, 8, 8, false)
+            render.draw3DSphere(endpoint, 2.8, 8, 8)
         end
 
         render.setColor(Color(255, 255, 255, 220))
-        render.draw3DSphere(bonePosition, 3.5, 8, 8, false)
+        render.draw3DSphere(bonePosition, 3.5, 8, 8)
     end
 
     -- Allocate an off-screen scene target for the center viewport.
@@ -1018,6 +1018,9 @@ else
             Color(12, 15, 21, 255))
 
         if viewportReady then
+            -- UI panels above set a dark draw color; reset to white so the
+            -- render-target texture is not multiplied by that tint.
+            render.setColor(Color(255, 255, 255, 255))
             render.setRenderTargetTexture(VIEWPORT_RT)
             render.drawTexturedRectUV(
                 centerX + 1, centerY + 1,
